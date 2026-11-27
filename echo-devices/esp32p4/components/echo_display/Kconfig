@@ -41,7 +41,7 @@ menu "echo_display"
 
     choice ECHO_DISPLAY_SPI_CONTROLLER
         prompt "3.5\" SPI controller"
-        default ECHO_DISPLAY_SPI_CTRL_ST7796
+        default ECHO_DISPLAY_SPI_CTRL_ILI9488
         help
             Both controllers accept the same MIPI-DCS commands, but they differ
             in pixel format and power-on sequence.
@@ -83,6 +83,39 @@ menu "echo_display"
     config ECHO_DISPLAY_SPI_BL_GPIO
         int "SPI backlight GPIO (-1 if tied to 3V3)"
         default -1
+
+    config ECHO_DISPLAY_SPI_SELFTEST
+        bool "Paint a raw 4-quadrant self-test on the 3.5\" panel at boot"
+        default n
+        help
+            Bring-up aid: after the panel comes up, paint four quadrants
+            (red/green/blue/white) through the raw SPI pixel path before LVGL
+            starts, then hold them for 2 s. If the quadrants show the right
+            colours, the controller choice and wiring are correct and a missing
+            UI is an LVGL issue; garbled colours mean the wrong controller
+            (switch the ECHO_DISPLAY_SPI_CTRL_* choice); a blank panel means the
+            pixel path or wiring is at fault. Leave off for normal operation.
+
+    config ECHO_DISPLAY_SPI_SWAP_XY
+        bool "3.5\" panel shows a landscape (480x320) layout"
+        default n
+        help
+            Off keeps the panel and the UI in the native portrait orientation
+            (320x480). On rotates the UI 90 degrees to a 480x320 landscape
+            layout; the UI size follows this option automatically.
+
+    config ECHO_DISPLAY_SPI_MIRROR_X
+        bool "Mirror the 3.5\" panel X axis"
+        default n
+        help
+            Flip the image left-to-right if your module's flex/bezel mirrors
+            one axis. Combine with MIRROR_Y for a 180-degree flip. The SPI
+            module has no touch controller, so nothing else is affected. For this
+            board only MIRROR_Y is on by default (MADCTL 0x88).
+
+    config ECHO_DISPLAY_SPI_MIRROR_Y
+        bool "Mirror the 3.5\" panel Y axis"
+        default y
 
     config ECHO_DISPLAY_TOUCH_ENABLED
         bool "Enable touch input on the 10.1\" DSI panel"

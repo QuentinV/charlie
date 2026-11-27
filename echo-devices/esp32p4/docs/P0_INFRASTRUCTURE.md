@@ -347,12 +347,22 @@ hardware.
 ## First-flash checklist
 
 1. Confirm the 3.5" panel's controller in `menuconfig -> echo_display`: the
-   defaults are ST7796 (RGB565) with CS 20 / RST 21 / DC 22 / MOSI 23 / SCLK 26
-   and no backlight GPIO. A garbled or washed-out panel means the module is an
-   ILI9488 instead — switch the controller choice, not the pins. If the backlight
-   stays dark while the image is visible, the module has a BL pin that is not
-   wired to a P4 GPIO here; drive it from 3V3 to confirm the panel, and only then
-   assign `CONFIG_ECHO_DISPLAY_SPI_BL_GPIO`.
+   defaults are ILI9488 (RGB666) with CS 20 / RST 21 / DC 22 / MOSI 23 / SCLK 26
+   and the backlight on GPIO27 (`CONFIG_ECHO_DISPLAY_SPI_BL_GPIO=27`, active
+   high — driven low at init, then high once the panel streams). A garbled or
+   washed-out panel means the module is an ST7796 instead — switch the
+   controller choice, not the pins. If your module's BL pin is tied to 3V3
+   instead, set `CONFIG_ECHO_DISPLAY_SPI_BL_GPIO=-1`; if the backlight stays
+   dark with a BL pin wired here, drive that pin from 3V3 to confirm the panel.
+   To settle the controller question in one flash, enable
+   `CONFIG_ECHO_DISPLAY_SPI_SELFTEST`: it paints four R/G/B/W quadrants through
+   the raw SPI pixel path before LVGL starts - correct colours confirm the
+   controller and wiring, garbled colours mean the module is an ST7796 (switch
+   the controller choice), and a blank panel means the pixel path is at fault.
+   The 3.5" panel defaults to portrait (320x480);
+   `CONFIG_ECHO_DISPLAY_SPI_SWAP_XY` selects the 480x320 landscape layout and
+   `..._MIRROR_X`/`..._MIRROR_Y` fix a module whose flex flips an axis.
+   Both mirror options default on for this module (the 180-degree fix).
 2. Confirm the touch controller answers on I2C_NUM_1; the log prints the address
    (0x5D or 0x14). If taps land on the wrong axes, enable the matching
    `ECHO_DISPLAY_TOUCH_SWAP_XY` / `_MIRROR_X` / `_MIRROR_Y` option.

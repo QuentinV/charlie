@@ -37,11 +37,22 @@ static const char *TAG = "echo_ui";
 
 /* ------------------------------------------------------------------ tuning */
 
-#define UI_TASK_STACK      12288
+/* Sized from the ASSIST_DEBUG "Stack protection fault" panic: with 12288 the
+ * UI task's stack pointer came within 128 bytes of its lower bound while LVGL
+ * was rendering (the interrupt-entry frame push then crossed it). LVGL's SW
+ * renderer plus the RGB565 flush path peaks near 12 KiB here, so keep ~2x
+ * headroom. CONFIG_ESP_SYSTEM_HW_STACK_GUARD stays armed and will panic again
+ * if this ever becomes tight - check UI_HWM_LOG_PERIOD_MS below for the
+ * measured figure. */
+#define UI_TASK_STACK      24576
 #define UI_TASK_PRIO       3
 #define UI_MIN_PERIOD_MS   10
 #define UI_MAX_PERIOD_MS   40
 #define UI_LOCK_TIMEOUT_MS 1000
+
+/* Bring-up diagnostic: log how much of the UI task stack is still unused every
+ * N ms, so UI_TASK_STACK can be sized from data. Set to 0 to compile it out. */
+#define UI_HWM_LOG_PERIOD_MS 5000
 
 /* Partial render buffers. LVGL renders in chunks, so these bound RAM use. */
 #define UI_MAIN_BUF_LINES 80 /* 800 x 80 x 2 = 128000 B, PSRAM */
@@ -278,6 +289,31 @@ static void ui_handle_cmd(const ui_cmd_t *cmd)
     }
 }
 
+#if UI_HWM_LOG_PERIOD_MS > 0
+/*
+ * Report the lowest free-stack mark seen so far. Called from ui_task (i.e. the
+ * task being measured) after lv_timer_handler() returned, outside the LVGL
+ * lock. uxTaskGetStackHighWaterMark() counts StackType_t words; FreeRTOS fills
+ * fresh stacks with a marker pattern, so the figure is the real peak.
+ */
+static void ui_log_stack_watermark(void)
+{
+    if (s_ui_task == NULL) {
+        return;
+    }
+    static uint32_t last_ms;
+    const uint32_t now_ms = ui_tick_ms();
+    if (last_ms != 0 && (now_ms - last_ms) < UI_HWM_LOG_PERIOD_MS) {
+        return;
+    }
+    last_ms = now_ms;
+
+    const UBaseType_t free_words = uxTaskGetStackHighWaterMark(s_ui_task);
+    ESP_LOGI(TAG, "stack: %u B of %u B still free (echo_ui lowest mark)",
+             (unsigned)(free_words * sizeof(StackType_t)), (unsigned)UI_TASK_STACK);
+}
+#endif /* UI_HWM_LOG_PERIOD_MS > 0 */
+
 static void ui_task(void *arg)
 {
     (void)arg;
@@ -299,6 +335,10 @@ static void ui_task(void *arg)
         uint32_t period = lv_timer_handler();
 
         xSemaphoreGive(s_lvgl_lock);
+
+#if UI_HWM_LOG_PERIOD_MS > 0
+        ui_log_stack_watermark();
+#endif
 
         if (period < UI_MIN_PERIOD_MS) {
             period = UI_MIN_PERIOD_MS;

@@ -47,10 +47,21 @@ static const char *TAG = "echo_audio";
 #define PLAY_PUSH_TIMEOUT_MS  200
 #define DRAIN_WAIT_MS         500
 #define MAX_TURN_MS           30000
-#define CAP_TASK_STACK        4096
+/* Both tasks run the whole codec/I2S chain on their own stack: the capture task
+ * calls esp_codec_dev/i2s_channel_read (the I2S driver logs from there) plus the
+ * wake-word and voice callbacks, and the playback task carries a 1 KB stereo
+ * scratch through the write path. 4096 was too tight - the FreeRTOS canary
+ * caught echo_audio_cap overrunning it right after the first playback turn - so
+ * keep real margin and read the measured figure from AUDIO_HWM_LOG_PERIOD_MS. */
+#define CAP_TASK_STACK        8192
 #define CAP_TASK_PRIO         6
-#define PLAY_TASK_STACK       4096
+#define PLAY_TASK_STACK       8192
 #define PLAY_TASK_PRIO        5
+
+/* Bring-up diagnostic: log the free-stack low-water mark of both audio tasks
+ * every N ms, sampled from the playback task's idle path. Set to 0 to compile
+ * it out. */
+#define AUDIO_HWM_LOG_PERIOD_MS 5000
 
 static struct {
     bool  inited;
@@ -84,8 +95,11 @@ static struct {
 static void capture_task(void *arg)
 {
     (void)arg;
-    int16_t stereo[CAPTURE_FRAMES * 2];
-    int16_t mono[CAPTURE_FRAMES];
+    /* Exactly one capture task exists, so keep the 1.9 KB of PCM scratch in .bss
+     * instead of in this frame: the stack below it runs the codec/I2S read path
+     * and the wake-word / voice callbacks, which is where the depth comes from. */
+    static int16_t stereo[CAPTURE_FRAMES * 2];
+    static int16_t mono[CAPTURE_FRAMES];
 
     while (true) {
         /* The I/O lock also parks this task for the whole of a playback turn. */
@@ -128,6 +142,34 @@ static void capture_task(void *arg)
     }
 }
 
+#if AUDIO_HWM_LOG_PERIOD_MS > 0
+/*
+ * Report the lowest free-stack marks of the two audio tasks. Sampled from the
+ * playback task's idle path so the measurement never runs on the deeper capture
+ * stack it is measuring. uxTaskGetStackHighWaterMark() counts StackType_t words.
+ */
+static void audio_log_stack_watermarks(void)
+{
+    static uint32_t last_ms;
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (last_ms != 0 && (now_ms - last_ms) < AUDIO_HWM_LOG_PERIOD_MS) {
+        return;
+    }
+    last_ms = now_ms;
+
+    if (s_audio.cap_task != NULL) {
+        const UBaseType_t free_words = uxTaskGetStackHighWaterMark(s_audio.cap_task);
+        ESP_LOGI(TAG, "stack: %u B of %u B still free (echo_audio_cap lowest mark)",
+                 (unsigned)(free_words * sizeof(StackType_t)), (unsigned)CAP_TASK_STACK);
+    }
+    if (s_audio.play_task != NULL) {
+        const UBaseType_t free_words = uxTaskGetStackHighWaterMark(s_audio.play_task);
+        ESP_LOGI(TAG, "stack: %u B of %u B still free (echo_audio_ply lowest mark)",
+                 (unsigned)(free_words * sizeof(StackType_t)), (unsigned)PLAY_TASK_STACK);
+    }
+}
+#endif /* AUDIO_HWM_LOG_PERIOD_MS > 0 */
+
 /* ------------------------------------------------------------------------- */
 /* playback task                                                             */
 /* ------------------------------------------------------------------------- */
@@ -145,6 +187,9 @@ static void playback_task(void *arg)
 
         if (!active) {
             if (got == 0) {
+#if AUDIO_HWM_LOG_PERIOD_MS > 0
+                audio_log_stack_watermarks();
+#endif
                 continue;   /* nothing queued yet */
             }
             /* Start a turn: take the I/O lock for its whole duration so the

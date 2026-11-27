@@ -16,6 +16,7 @@
 
 #include "esp_err.h"
 #include "esp_lcd_types.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,8 +30,15 @@ typedef enum {
 
 #define ECHO_DISPLAY_MAIN_H_RES   800
 #define ECHO_DISPLAY_MAIN_V_RES   1280
+/* The 3.5" module is 320x480 natively; ECHO_DISPLAY_SPI_SWAP_XY turns the UI
+ * (and the SPI driver) into the 480x320 landscape layout. Keep in step. */
+#if CONFIG_ECHO_DISPLAY_SPI_SWAP_XY
 #define ECHO_DISPLAY_AUX_H_RES    480
 #define ECHO_DISPLAY_AUX_V_RES    320
+#else
+#define ECHO_DISPLAY_AUX_H_RES    320
+#define ECHO_DISPLAY_AUX_V_RES    480
+#endif
 
 /**
  * @brief Bring up every panel enabled in menuconfig (echo_display).

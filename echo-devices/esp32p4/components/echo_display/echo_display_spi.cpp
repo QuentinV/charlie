@@ -1,5 +1,5 @@
 /*
- * 3.5" SPI TFT — ILI9488 (RGB666) or ST7796 (RGB565), 480x320, SPI2_HOST.
+ * 3.5" SPI TFT — ILI9488 (RGB666) or ST7796 (RGB565), 320x480 portrait or 480x320 landscape, SPI2_HOST.
  *
  * The two controllers share the MIPI-DCS command set used here (CASET, RASET,
  * RAMWR, MADCTL, COLMOD, DISPON), so one esp_lcd_panel_t implementation covers
@@ -16,6 +16,7 @@
  * Waveshare ESP32-P4-WIFI6 40-pin header (CS 20, RST 21, DC 22, MOSI 23,
  * SCLK 26) and MUST be checked against the board schematic before flashing.
  */
+#include "echo_display.h"
 #include "echo_display_internal.h"
 
 #include <stdlib.h>
@@ -38,8 +39,27 @@
 
 static const char *TAG = "echo_display_spi";
 
-#define SPI_H_RES       480
-#define SPI_V_RES       320
+#define SPI_H_RES       ECHO_DISPLAY_AUX_H_RES
+#define SPI_V_RES       ECHO_DISPLAY_AUX_V_RES
+
+/* Panel orientation (Kconfig). SWAP_XY selects native portrait (off, 320x480)
+ * or landscape (on, 480x320); the mirror bits fix a module whose flex/bezel
+ * flips an axis. The AUX UI size must match - see echo_display.h. */
+#if defined(CONFIG_ECHO_DISPLAY_SPI_SWAP_XY)
+#define SPI_UI_SWAP_XY  true
+#else
+#define SPI_UI_SWAP_XY  false
+#endif
+#if defined(CONFIG_ECHO_DISPLAY_SPI_MIRROR_X)
+#define SPI_UI_MIRROR_X true
+#else
+#define SPI_UI_MIRROR_X false
+#endif
+#if defined(CONFIG_ECHO_DISPLAY_SPI_MIRROR_Y)
+#define SPI_UI_MIRROR_Y true
+#else
+#define SPI_UI_MIRROR_Y false
+#endif
 #define SPI_HOST_AUX    SPI2_HOST
 
 /* Controller selection: pixel format and power-on sequence differ. */
@@ -328,6 +348,56 @@ static inline void store_pixel(uint8_t *dst, uint16_t c)
 #endif
 }
 
+#if defined(CONFIG_ECHO_DISPLAY_SPI_SELFTEST)
+/* Bring-up diagnostic: fill a rectangle through the same code path the UI uses,
+ * so it proves the controller choice and wiring before LVGL is involved. */
+static esp_err_t spi_selftest_rect(int x0, int y0, int x1, int y1, uint16_t rgb565)
+{
+    const int w = x1 - x0;
+    const int h = y1 - y0;
+    for (int i = 0; i < w; i++) {
+        store_pixel(s_line_buf + (size_t)i * SPI_BYTES_PIXEL, rgb565);
+    }
+    esp_err_t err = set_window(x0, y0, x1, y1);
+    if (err == ESP_OK) {
+        err = tx_cmd(LCD_CMD_RAMWR, NULL, 0);
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    for (int row = 0; row < h; row++) {
+        err = esp_lcd_panel_io_tx_color(s_panel.io, -1, s_line_buf,
+                                        (size_t)w * SPI_BYTES_PIXEL);
+        if (err != ESP_OK) {
+            return err;
+        }
+        err = wait_trans_done(pdMS_TO_TICKS(1000));
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
+}
+
+static void spi_selftest(void)
+{
+    const int hw = SPI_H_RES / 2;
+    const int hh = SPI_V_RES / 2;
+    esp_err_t e0 = spi_selftest_rect(0,  0,  hw,        hh,       0xF800); /* red   */
+    esp_err_t e1 = spi_selftest_rect(hw, 0,  SPI_H_RES, hh,       0x07E0); /* green */
+    esp_err_t e2 = spi_selftest_rect(0,  hh, hw,        SPI_V_RES, 0x001F); /* blue  */
+    esp_err_t e3 = spi_selftest_rect(hw, hh, SPI_H_RES, SPI_V_RES, 0xFFFF); /* white */
+    if (e0 != ESP_OK || e1 != ESP_OK || e2 != ESP_OK || e3 != ESP_OK) {
+        ESP_LOGE(TAG, "self-test SPI error: R=%s G=%s B=%s W=%s (check wiring)",
+                 esp_err_to_name(e0), esp_err_to_name(e1), esp_err_to_name(e2),
+                 esp_err_to_name(e3));
+    } else {
+        ESP_LOGW(TAG, "self-test: %s, R/G/B/W quadrants painted, holding 2 s", SPI_CTRL_NAME);
+    }
+    vTaskDelay(pdMS_TO_TICKS(2000));
+}
+#endif /* CONFIG_ECHO_DISPLAY_SPI_SELFTEST */
+
 esp_err_t echo_display_spi_init(void)
 {
     if (s_ready) {
@@ -397,8 +467,10 @@ esp_err_t echo_display_spi_init(void)
     s_panel.base.set_brightness = panel_set_brightness;
     s_panel.base.user_data = &s_panel;
     s_panel.reset_gpio_num = CONFIG_ECHO_DISPLAY_SPI_RST_GPIO;
-    /* The glass is 320x480 portrait; swap axes for the 480x320 landscape UI. */
-    s_panel.swap_xy = true;
+    /* Orientation follows the Kconfig knobs (see the SPI_UI_* block above). */
+    s_panel.swap_xy  = SPI_UI_SWAP_XY;
+    s_panel.mirror_x = SPI_UI_MIRROR_X;
+    s_panel.mirror_y = SPI_UI_MIRROR_Y;
 
     ESP_RETURN_ON_ERROR(panel_reset(&s_panel.base), TAG, "panel reset");
     ESP_RETURN_ON_ERROR(panel_init(&s_panel.base), TAG, "panel init");
@@ -407,6 +479,10 @@ esp_err_t echo_display_spi_init(void)
 #if CONFIG_ECHO_DISPLAY_SPI_BL_GPIO >= 0
     ESP_RETURN_ON_ERROR(gpio_set_level((gpio_num_t)CONFIG_ECHO_DISPLAY_SPI_BL_GPIO, 1),
                         TAG, "backlight on");
+#endif
+
+#if defined(CONFIG_ECHO_DISPLAY_SPI_SELFTEST)
+    spi_selftest();
 #endif
 
     s_ready = true;

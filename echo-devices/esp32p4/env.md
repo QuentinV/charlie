@@ -58,6 +58,7 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | --- | --- | --- | --- |
 | `CONFIG_ECHO_DISPLAY_DSI_ENABLED` | 10.1" DSI panel (JD9365) = `ECHO_DISPLAY_MAIN` | `y` | driver still compiles but is not initialised; `main` stays down, no boot screen on the 10.1" |
 | `CONFIG_ECHO_DISPLAY_SPI_ENABLED` | 3.5" SPI panel (ST7796/ILI9488) = `ECHO_DISPLAY_AUX` | `y` | `echo_display_spi_*` stubs return `NOT_SUPPORTED`/`false`; `aux` down |
+| `CONFIG_ECHO_DISPLAY_SPI_BL_GPIO` | 3.5" SPI panel backlight GPIO | `27` | `-1` = BL pin tied to 3V3: the panel still runs but the GPIO is never driven |
 | `CONFIG_ECHO_DISPLAY_TOUCH_ENABLED` | Touch on the 10.1" (GT911/GT9271) | `y` | touch task not started; no `ECHO_EVT_GESTURE`, no LVGL pointer indev |
 | `CONFIG_ECHO_WIFI_ENABLED` | Hosted Wi-Fi station (P4 → C6 over SDIO) | `y` | `echo_wifi_connect()` not called; skips the hosted `esp_wifi_init()` RPC wait |
 | `CONFIG_ECHO_HA_ENABLED` | Charlie server WebSocket client | `y` | `echo_ha_start()` not called |

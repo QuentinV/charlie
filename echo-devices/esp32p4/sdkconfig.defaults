@@ -53,14 +53,20 @@ CONFIG_LV_USE_FONT_COMPRESSED=y
 
 # --- Board wiring: display + sensors ------------------------------------------
 # Pinned so a fresh sdkconfig (or a component update) cannot silently move a pin.
-# The 3.5" module on this build is an ST7796; switch the controller choice to
-# ECHO_DISPLAY_SPI_CTRL_ILI9488 for an ILI9488 panel (RGB666, 3 bytes/pixel).
-CONFIG_ECHO_DISPLAY_SPI_CTRL_ST7796=y
+# The 3.5" module on this build is an ILI9488 (RGB666, 3 bytes/pixel); switch to
+# ECHO_DISPLAY_SPI_CTRL_ST7796 for an ST7796 panel (RGB565, 2 bytes/pixel).
+CONFIG_ECHO_DISPLAY_SPI_CTRL_ILI9488=y
 CONFIG_ECHO_DISPLAY_SPI_CS_GPIO=20
 CONFIG_ECHO_DISPLAY_SPI_RST_GPIO=21
 CONFIG_ECHO_DISPLAY_SPI_DC_GPIO=22
 CONFIG_ECHO_DISPLAY_SPI_MOSI_GPIO=23
 CONFIG_ECHO_DISPLAY_SPI_SCLK_GPIO=26
+# 3.5" module backlight on GPIO27 (active high; driven low at init, then high
+# once the panel streams). -1 means the BL pin is tied to 3V3.
+CONFIG_ECHO_DISPLAY_SPI_BL_GPIO=27
+# 3.5" module is portrait (320x480); this ILI9488 needs its Y axis mirrored
+# (MADCTL 0x88) to read upright.
+CONFIG_ECHO_DISPLAY_SPI_MIRROR_Y=y
 # The DSI panel's reset and backlight sit behind the I2C controller at 0x45, and
 # GPIO26 (an earlier hard-coded backlight) belongs to the SPI panel's SCLK.
 CONFIG_ECHO_DISPLAY_DSI_RESET_GPIO=-1
