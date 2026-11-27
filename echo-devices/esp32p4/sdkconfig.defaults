@@ -74,7 +74,18 @@ CONFIG_ECHO_DISPLAY_DSI_BL_GPIO=-1
 CONFIG_ECHO_SENSORS_DHT22_ENABLED=y
 CONFIG_ECHO_SENSORS_DHT22_GPIO=5
 CONFIG_ECHO_SENSORS_PAJ7620_ENABLED=y
+# The INT gate only reads the flag registers while the line is asserted, which
+# keeps the shared bus quiet, so it requires a really wired pin. The module's INT
+# is on GPIO4 on this build; if the pin ever goes missing the driver logs a
+# warning and falls back to unconditional polling rather than going silent. Set -1
+# to poll unconditionally (the Kconfig default for a board whose INT is unknown).
 CONFIG_ECHO_SENSORS_PAJ7620_INT_GPIO=4
+# 0 = strictly interrupt-driven: the task sleeps on a falling edge and does nothing
+# at all while the sensor is idle. The cost is that one lost edge (the handler
+# cannot live in IRAM here, so IDF masks it during flash writes) would go unnoticed
+# until something else reads the registers - set 1000 to get the periodic
+# self-healing read and the diagnostic counters back while diagnosing.
+CONFIG_ECHO_SENSORS_PAJ7620_SAFETY_READ_MS=0
 CONFIG_ECHO_SENSORS_PAJ7620_I2C_ADDR=0x73
 CONFIG_ECHO_SENSORS_I2C_PORT=1
 
@@ -137,6 +148,28 @@ CONFIG_ECHO_STATUS_DELAY_MS=5000
 CONFIG_ECHO_STATUS_WINDOW_MS=15000
 CONFIG_ECHO_STATUS_SHOW_AUX=y
 CONFIG_ECHO_STATUS_PLAY_SOUND=y
+
+# --- Logging -------------------------------------------------------------------
+# Compile DEBUG-level statements into the image (CONFIG_LOG_MAXIMUM_LEVEL) but
+# keep the runtime threshold at INFO, so a single tag can be raised with
+# esp_log_level_set() without a rebuild — which is what echo_debug does for the
+# gesture driver's tag (ECHO_DEBUG_LOG_GESTURES). Without this, every ESP_LOGD is
+# compiled to a dead branch and raising a tag has no effect at all. Costs flash:
+# every DEBUG statement in the image, ESP-IDF included, is kept.
+# CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT is not set
+CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
+
+# --- Debug overlay (echo_debug) ------------------------------------------------
+# Bring-up aid: with the PAJ7620U2 gesture sensor on (see the sensors section
+# above), echo_debug paints the last recognised gesture in a corner of the 3.5"
+# panel. The readout lives on that display's LVGL top layer, so it stays visible
+# above the Charlie UI and never swallows a touch. The component's own Kconfig
+# default is off; this is the project opting in.
+CONFIG_ECHO_DEBUG_ENABLED=y
+CONFIG_ECHO_DEBUG_GESTURE_OVERLAY=y
+CONFIG_ECHO_DEBUG_GESTURE_PANEL_AUX=y
+CONFIG_ECHO_DEBUG_GESTURE_HOLD_MS=4000
+CONFIG_ECHO_DEBUG_LOG_GESTURES=y
 
 # --- SNTP (echo_wifi) ---------------------------------------------------------
 # Started once the station gets an IP address. Without it time() stays at the

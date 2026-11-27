@@ -34,6 +34,7 @@
 #include "echo_display.h"
 #include "echo_events.h"
 #include "echo_ha.h"
+#include "echo_sensors.h"
 #include "echo_ui.h"
 #include "echo_wakeword.h"
 

@@ -26,6 +26,7 @@ Open the matching menu and toggle the option:
 | `echo_wifi` | hosted Wi-Fi station |
 | `echo_ha (Charlie server)` | Charlie WebSocket client |
 | `echo_wakeword` | TFLite "Hey Charlie" engine |
+| `echo_debug` | On-screen gesture readout (bring-up aid) |
 
 Save and quit; the next `pio run` reconfigures automatically.
 
@@ -64,8 +65,12 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_HA_ENABLED` | Charlie server WebSocket client | `y` | `echo_ha_start()` not called |
 | `CONFIG_ECHO_SENSORS_DHT22_ENABLED` | DHT22 temperature/humidity | `y` | no `ECHO_EVT_TEMPERATURE`, GPIO5 unused |
 | `CONFIG_ECHO_SENSORS_PAJ7620_ENABLED` | PAJ7620U2 air gestures | `y` | no `ECHO_EVT_AIR_GESTURE`, no extra I2C traffic |
+| `CONFIG_ECHO_SENSORS_PAJ7620_INT_GPIO` | PAJ7620U2 INT pin: interrupts that drive the reads | `4` (project) / `-1` (Kconfig) | `-1` falls back to the 30 ms poll loop (gated by that line, or unconditional); with a pin the interrupt drives the reads and the boot log says which mode is active |
+| `CONFIG_LOG_MAXIMUM_LEVEL_DEBUG` | DEBUG statements compiled into the image | `y` | `esp_log_level_set()` can no longer enable anything: every `ESP_LOGD` was removed at compile time |
+| `CONFIG_ECHO_SENSORS_PAJ7620_SAFETY_READ_MS` | INT mode: slow self-healing read | `0` | `0` = strictly interrupt-driven: no periodic wakeups, no periodic log lines, and a lost edge stays unnoticed. `1000` restores the self-healing read and the counters used to tell "interrupt dead" from "no gesture" |
 | `CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED` | TFLite "Hey Charlie" engine | `y` | engine glue not built and the TFLite runtime is not linked in (smaller image); note the `espressif__esp-tflite-micro` managed component still *compiles*, so build time is unchanged |
 | `CONFIG_ECHO_STATUS_ENABLED` | Boot status screen (`echo_status`) | `y` | `echo_status_init()` no-ops; no status page (the panels keep the waiting message / Charlie UI) |
+| `CONFIG_ECHO_DEBUG_ENABLED` | On-screen debug overlay (`echo_debug`) | `n` (Kconfig) / `y` (project) | `echo_debug_init()` no-ops; no gesture readout, and the `echo_gesture` tag stays at its normal level |
 | `CONFIG_ECHO_WIFI_NTP_ENABLED` | SNTP once an IP is obtained (inside `echo_wifi`) | `y` | the clock stays at 1970, so the status "Time" row and `core.time.*` show "not synced" |
 
 > `echo_core` (event bus, NVS, SPIFFS) and `echo_ui` (LVGL) are always compiled.
@@ -78,6 +83,14 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 > shows "Welcome to EchoCook" on the 3.5"), plays a short chime
 > (`_PLAY_SOUND`, needs `echo_audio`) and then hands the screens back to
 > `echo_screen`.
+>
+> `echo_debug` is the other diagnostic sibling and is persistent instead of
+> one-shot: with `CONFIG_ECHO_DEBUG_ENABLED=y` it writes the last recognised
+> gesture in the corner of the 3.5" panel (`ECHO_DEBUG_GESTURE_PANEL`), raw
+> sensor flags included, on that display's LVGL top layer so the Charlie UI is
+> neither replaced nor blocked. It needs `echo_ui`; the PAJ7620U2 must be on for
+> air gestures to reach it. Turn it off for a build that should show no
+> diagnostics.
 
 
 ## Preset — STEP 1: 10.1" screen only
@@ -130,7 +143,7 @@ The 10.1" shows the slate boot screen, then the recipe screen.
 | --- | --- | --- |
 | 2 | `..._DISPLAY_SPI_ENABLED=y` | `aux=up`; the 3.5" shows the boot screen / UI |
 | 3 | `..._SENSORS_DHT22_ENABLED=y` | `temperature: up` + `event: .. degC, .. %RH` every 5 s |
-| 4 | `..._SENSORS_PAJ7620_ENABLED=y` | `gesture: up` + `event: air gesture N` |
+| 4 | `..._SENSORS_PAJ7620_ENABLED=y` | `gesture: up` + `event: air gesture N` + the gesture name in the corner of the 3.5" (`echo_debug`, needs `CONFIG_ECHO_DEBUG_ENABLED=y`) |
 | 5 | `..._WIFI_ENABLED=y` (+ SSID/password in the `echo_wifi` menu) | `wifi: online` (or `pending`) |
 | 6 | `..._HA_ENABLED=y` (+ `CONFIG_ECHO_HA_SERVER_IP`) | `event: charlie server connected` |
 | 7 | `..._WAKEWORD_ENGINE_ENABLED=y` | engine attaches; the TFLite runtime gets linked in |

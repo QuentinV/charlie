@@ -49,6 +49,10 @@ static const char *TAG = "echo_ui";
 #define UI_MIN_PERIOD_MS   10
 #define UI_MAX_PERIOD_MS   40
 #define UI_LOCK_TIMEOUT_MS 1000
+/* echo_ui_set_service_hook() retries this many times: whoever installs a hook
+ * does it right after echo_ui_init(), while the UI task is still painting the
+ * first full frame and can hold the lock for more than one timeout. */
+#define UI_HOOK_ATTEMPTS   8
 
 /* Bring-up diagnostic: log how much of the UI task stack is still unused every
  * N ms, so UI_TASK_STACK can be sized from data. Set to 0 to compile it out. */
@@ -437,13 +441,22 @@ esp_err_t echo_ui_set_service_hook(echo_ui_service_fn_t fn, void *ctx)
     if (!s_ready) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!echo_ui_lock(UI_LOCK_TIMEOUT_MS)) {
-        return ESP_ERR_TIMEOUT;
+    /* Retry instead of a single attempt: echo_screen installs its hook straight
+     * after echo_ui_init(), but the UI task can hold the lock for well over one
+     * second while it paints the first full frame of a panel (measured on the
+     * 800x1280 DSI panel, whose flush is converted in software). One timed-out
+     * attempt used to leave the whole bundle renderer idle for the entire boot. */
+    for (int attempt = 0; attempt < UI_HOOK_ATTEMPTS; attempt++) {
+        if (echo_ui_lock(UI_LOCK_TIMEOUT_MS)) {
+            s_service_fn = fn;
+            s_service_ctx = ctx;
+            echo_ui_unlock();
+            return ESP_OK;
+        }
     }
-    s_service_fn = fn;
-    s_service_ctx = ctx;
-    echo_ui_unlock();
-    return ESP_OK;
+    ESP_LOGW(TAG, "service hook not installed: LVGL lock busy for %d x %d ms",
+             UI_HOOK_ATTEMPTS, UI_LOCK_TIMEOUT_MS);
+    return ESP_ERR_TIMEOUT;
 }
 
 lv_display_t *echo_ui_display(echo_screen_t screen)

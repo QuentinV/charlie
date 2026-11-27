@@ -39,14 +39,40 @@ menu "echo_sensors"
             echo_display_init().
 
     config ECHO_SENSORS_PAJ7620_INT_GPIO
-        int "PAJ7620U2 INT GPIO (-1 = poll only)"
-        default 4
+        int "PAJ7620U2 INT GPIO (-1 = no interrupt, poll instead)"
+        default -1
         depends on ECHO_SENSORS_PAJ7620_ENABLED
         help
-            The INT output is active low and is used as a gate: the task only
-            reads the gesture registers when the line is asserted. -1 makes the
-            task read the registers unconditionally every poll period, which
-            works but costs more I2C traffic.
+            The INT output is active low. With a pin set, the driver arms a
+            falling-edge interrupt on it and the task sleeps until the sensor has
+            a gesture, so an idle sensor costs neither wakeups nor I2C traffic.
+            Without a pin it uses the poll loop below instead, gated by that same
+            line (-1 = read the registers unconditionally).
+
+            -1 is the default because an unwired or floating INT line reads high
+            forever: interrupt-driven, that would leave a task that never wakes
+            and never logs anything. Set the real pin (4 on the ESP32-P4-WIFI6)
+            once the module's INT output is known to be wired. A pin the driver
+            cannot use also falls back to polling, with a warning.
+
+    config ECHO_SENSORS_PAJ7620_SAFETY_READ_MS
+        int "INT mode: slow self-healing read period (ms, 0 = interrupt only)"
+        range 0 10000
+        default 0
+        depends on ECHO_SENSORS_PAJ7620_ENABLED
+        help
+            Interrupt-driven mode only. The gesture flags latch in the sensor, but
+            a line that is already low cannot produce a second falling edge, so a
+            single lost edge - the GPIO interrupt is masked for the duration of a
+            flash write (NVS commit, SPIFFS, OTA), because the handler is not
+            IRAM-resident - would leave the driver deaf until something else read
+            the registers. A period here makes the task wake and read anyway,
+            which heals that, and re-enables the periodic diagnostic counters.
+
+            0 is the default: strictly interrupt-driven, no periodic wakeups and
+            no periodic log lines. Raise it to 1000 while diagnosing "gestures
+            stopped": the counters then show whether the interrupt fires at all
+            (0 edges means it does not, so go back to the poll loop).
 
     config ECHO_SENSORS_PAJ7620_I2C_ADDR
         hex "PAJ7620U2 7-bit I2C address"
@@ -55,13 +81,15 @@ menu "echo_sensors"
         depends on ECHO_SENSORS_PAJ7620_ENABLED
 
     config ECHO_SENSORS_PAJ7620_POLL_MS
-        int "PAJ7620U2 poll period (ms)"
+        int "PAJ7620U2 fallback poll period (ms)"
         range 10 500
         default 30
         depends on ECHO_SENSORS_PAJ7620_ENABLED
         help
-            A gesture lasts ~200 ms, so 30 ms never misses one and keeps the
-            shared I2C bus (touch controller included) mostly idle.
+            Used only when the interrupt is unavailable: no INT pin configured, or
+            the GPIO ISR could not be installed. A gesture lasts ~200 ms, so 30 ms
+            never misses one and keeps the shared I2C bus (touch controller
+            included) mostly idle.
 
     config ECHO_SENSORS_I2C_PORT
         int "I2C port shared with the display driver"

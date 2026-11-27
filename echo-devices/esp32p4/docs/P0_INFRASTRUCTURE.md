@@ -115,6 +115,7 @@ services can react without checking return codes at boot.
 | Component | Contents |
 | --- | --- |
 | `echo_core` | `echo_events.h` (event ids, payloads), `echo_event_bus.cpp`, `echo_storage.{h,cpp}` (NVS, SPIFFS, UTF-8 file helpers). |
+| `echo_debug` | Debug overlay (`echo_debug.{h,cpp}`): paints the last recognised gesture on the LVGL top layer of a panel so a gesture can be checked without a console. Gated by `ECHO_DEBUG_ENABLED`, driven by `ECHO_EVT_AIR_GESTURE` / `ECHO_EVT_GESTURE`. Diagnostic sibling of `echo_status`, not a second UI owner. |
 | `echo_display` | `echo_display.{h,cpp}` facade, `echo_display_dsi.cpp` (JD9365), `echo_display_spi.cpp` (ST7796/ILI9488), `echo_display_touch.cpp` (GT911/GT9271 gestures + raw samples). |
 | `echo_sensors` | `echo_sensors.{h,cpp}` facade, `echo_sensor_dht22.cpp` (bit-banged temperature/humidity), `echo_sensor_paj7620.cpp` (air gestures over the display's I2C bus). Publishes `ECHO_EVT_TEMPERATURE` and `ECHO_EVT_AIR_GESTURE`. |
 | `echo_ui` | LVGL 9 port (`echo_ui.cpp`), DejaVu-based Latin-1 fonts, main/aux screens, recipe list → detail flow. |
@@ -183,6 +184,12 @@ Design notes:
   its own mutex from a single UI task (`lv_timer_handler`); other tasks send
   small commands through a FreeRTOS queue, so the event loop never blocks on
   rendering.
+* `echo_ui_set_service_hook()` retries taking that mutex (`UI_HOOK_ATTEMPTS` ×
+  1 s). Whoever installs a hook does so right after `echo_ui_init()`, and the UI
+  task can hold the lock for well over a second while it paints the first full
+  frame of the DSI panel (its flush is converted in software). A single timed-out
+  attempt used to leave `echo_screen` with no hook — and therefore no rendered UI
+  — for the entire boot.
 * Flush path: LVGL `flush_cb` → `echo_display_draw_rgb565()` for that display's
   `echo_display_id_t`. The DSI driver converts only the flushed rectangle and
   re-syncs only those rows — the IDF DPI driver does a cache write-back when the
@@ -239,6 +246,110 @@ under `echo_ui`'s lock, reusing `echo_ui`'s Latin-1 fonts. On exit it restores
 the screens that were visible before — guarded by `echo_screen_rev()`, so a
 Charlie bundle that installed a page during the window simply wins and the
 status widgets are deleted.
+
+## Debug overlay (`echo_debug`)
+
+A bench aid for the gesture path. Off by default in Kconfig (a diagnostic widget
+should not appear in every build) and switched on by the project:
+
+| Kconfig | Project value | Effect |
+| --- | --- | --- |
+| `ECHO_DEBUG_ENABLED` | `y` | master switch; off compiles the component down to no-ops |
+| `ECHO_DEBUG_GESTURE_OVERLAY` | `y` | draw the last gesture at all |
+| `ECHO_DEBUG_GESTURE_PANEL` | `AUX` | `AUX`, `MAIN` or `BOTH`; the 3.5" panel keeps the box clear of the Charlie UI |
+| `ECHO_DEBUG_GESTURE_HOLD_MS` | `4000` | after this long the box greys out and reports the age; `0` keeps the gesture highlighted until the next one |
+| `ECHO_DEBUG_LOG_GESTURES` | `y` | log every gesture and raise the `echo_gesture` tag to DEBUG |
+
+`echo_debug_init()` (called from `app_main` right after `echo_status_init()`)
+subscribes to `ECHO_EVT_AIR_GESTURE` and `ECHO_EVT_GESTURE` and starts one task.
+The handler runs on the event-loop task, so it only copies the payload into a
+mutex-guarded struct and wakes that task; every LVGL call happens there under
+`echo_ui`'s lock, the same contract as `echo_status`.
+
+The readout is a small box built on the display's **LVGL top layer**
+(`lv_display_get_layer_top()`), which matters for two reasons:
+
+* `echo_screen` replaces a panel's active screen with `lv_screen_load()` whenever
+  it shows a page, which would delete a widget living on the screen itself; the
+  top layer is not touched by that swap, so the readout survives a bundle change;
+* the layer is created non-clickable in `lv_display.c`, and the box and its labels
+  are explicitly non-clickable and non-scrollable, so a touch aimed at the UI
+  still reaches the widgets underneath (`lv_indev` searches the top layer before
+  the active screen but skips anything that is not clickable).
+
+Text is pushed to LVGL only when it changes, so the lock is taken at roughly
+1 Hz. The box shows `Gesture: <NAME>` plus `air flags 0x.. / 0x..` for a PAJ7620
+gesture or `touch screen <n>` for a swipe from the touch controller, and falls
+back to a muted `Gesture: waiting` / `last: <NAME>, <n> s ago` once the hold
+window lapses.
+
+### Gesture bring-up (`echo_gesture`, part of `echo_sensors`)
+
+A bare "no ACK" is the symptom of several unrelated problems, so the driver
+reports which one it is and, on failure, dumps the bus:
+
+| Log line | Meaning |
+| --- | --- |
+| `bank 0 select failed: ESP_FAIL (NACK - ...)` | nothing acknowledged 0x73: supply, swapped SDA/SCL, or a different chip/address |
+| `... ESP_ERR_INVALID_STATE (the shared I2C port is not installed ...)` | the display driver never came up, so the bus this driver reuses does not exist |
+| `unexpected part id 0x.. 0x.. at 0x%02X (expected 0x20 0x76)` | something answers at 0x73 but is not a PAJ7620U2 |
+| `I2C scan of port 1: N device(s) -> 0x18 (ES8311 codec) 0x45 (panel backlight) 0x5D (touch) ...` | the bus inventory; the onboard devices are the control group that separates "sensor missing" from "bus broken" |
+| `INT GPIO4 unusable (...); falling back to the poll loop` | the pin itself was refused; the poll loop takes over |
+| `INT4 cannot be an interrupt source (...); falling back to polling every 30 ms` | the GPIO ISR could not be installed; the poll loop takes over |
+| `INT4 drives the reads (safety read 0 ms)` | normal boot line: the falling edge drives the reads |
+| `wake: N edge(s), M total, INT now high` (DEBUG, one line per wake) | `N == 0` means a timeout woke the task rather than an edge — the interrupt is not delivering (only printed if the safety read is on) |
+| `gate: INT4 idle for N of M polls (K reads)` (DEBUG, poll-loop fallback only) | `N == M` means the gate never opens: INT never asserts and every gesture is skipped |
+| `PAJ7620U2 at 0x73 initialised (219 vendor registers, bank 0 verified)` | good init: the full vendor table was written and bank 0 was verified |
+| `still not in bank 0 after the init table: part id 0x.. 0x..` | the bank switch failed, so the flags would be read from bank-1 proximity registers |
+| `init register 0x.. needed a second attempt` | a transient NACK on the shared bus (harmless once, a pattern means a marginal bus) |
+
+Initialisation writes the **complete 219-register PixArt vendor sequence**
+(`initRegisterArray` from DFRobot_PAJ7620U2, MIT). The previous table was only the
+`0x37..0x6E` slice of bank 0: it lacked the `0x32..0x36` preamble, carried
+*different* values for the `0x64..0x6A` detection-tuning registers, and omitted
+the `0x80..0xAB` threshold/timing block and the whole bank-1 block. A sensor
+initialised that way ACKs, reports the correct part id and then never sets a
+gesture flag. Because the vendor table ends inside **bank 1** — where `0x43/0x44`
+are proximity gain and step timing, not the gesture flags — the driver switches
+back to bank 0 and verifies it by re-reading the part id (bank 0 answers
+`0x20 0x76`, bank 1 answers `0x1E 0x1E`), then clears any flag latched before boot
+so a warm reset cannot publish a gesture nobody made.
+
+The vendor's own timing constants are worth respecting when testing: keep the hand
+**5-15 cm** from the sensor, complete a forward/backward movement within about
+**2 s**, and leave about a second between gestures.
+
+The scan runs only when the sensor fails to answer, and only across 0x08..0x77 on
+the display's bus — GPIO7/8 on the ESP32-P4-WIFI6, which Waveshare documents as
+the board's shared I2C bus for external devices.
+
+`ECHO_SENSORS_PAJ7620_INT_GPIO` drives the reads (4 on this build): the driver arms
+a falling-edge interrupt on it and the task sleeps until the sensor pulls the line
+low, so an idle sensor costs **no wakeups and no I2C traffic at all**, and a gesture
+is read immediately instead of up to one poll period later. The Kconfig default is
+*-1* (no pin) because an unwired line reads high forever, which interrupt-driven
+would turn into a task that never wakes and never logs; with a pin set, failing to
+install the handler logs a warning and drops back to the poll loop, gated by that
+same line.
+
+`ECHO_SENSORS_PAJ7620_SAFETY_READ_MS` (default **0**) is the price of pure interrupt
+mode. The flags latch, but a line that is already low cannot produce a second falling
+edge, and the handler cannot be IRAM-resident in this build (`xTaskNotifyGiveFromISR`
+lives in flash, so IDF masks the interrupt during flash writes) — a single lost edge
+would otherwise go unnoticed until something else read the registers. A period makes
+the task wake and read anyway and brings the periodic counters back, which is the way
+to diagnose "gestures stopped": `0 edges` while gestures still land means the
+interrupt never fires on this pin and the poll loop is the honest answer.
+
+`ECHO_DEBUG_LOG_GESTURES` raises the driver's tag instead of
+`CONFIG_LOG_DEFAULT_LEVEL_DEBUG`, so the extra I2C detail does not arrive with the
+whole LVGL/SDIO log — but raising a tag cannot resurrect statements the compiler
+removed, so it needs `CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y` (set in
+`sdkconfig.defaults`) for the DEBUG lines to exist at all.
+
+Note that `echo_status` needs both sensors enabled to compile its Temperature and
+Gesture rows (`#include "echo_sensors.h"`), so enabling either sensor also
+exercises that path.
 
 ## Wi-Fi and the Charlie server (`echo_wifi`, `echo_ha`)
 

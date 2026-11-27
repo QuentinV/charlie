@@ -37,6 +37,7 @@
 #include "esp_system.h"
 
 #include "echo_audio.h"
+#include "echo_debug.h"
 #include "echo_display.h"
 #include "echo_events.h"
 #include "echo_ha.h"
@@ -350,6 +351,20 @@ extern "C" void app_main(void)
         ESP_LOGW(TAG, "boot status screen idle: %s", esp_err_to_name(err));
     } else {
         ESP_LOGI(TAG, "status: scheduled");
+    }
+#endif
+
+    /* 3h. Debug overlay. Gated by CONFIG_ECHO_DEBUG_ENABLED: it subscribes to the
+     *     gesture events and paints the last recognised one on the 3.5" panel's
+     *     LVGL top layer, so it stays above the Charlie UI without stealing
+     *     touches. Needs echo_ui (step 3c) and, for air gestures, the sensor
+     *     started in step 3e. */
+#if CONFIG_ECHO_DEBUG_ENABLED
+    err = echo_debug_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "debug overlay idle: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "debug: gesture overlay scheduled");
     }
 #endif
 
