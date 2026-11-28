@@ -250,15 +250,19 @@ status widgets are deleted.
 ## Debug overlay (`echo_debug`)
 
 A bench aid for the gesture path. Off by default in Kconfig (a diagnostic widget
-should not appear in every build) and switched on by the project:
+should not appear in every build). The project enables it for console logging
+only — the on-screen HUD is off:
 
 | Kconfig | Project value | Effect |
 | --- | --- | --- |
 | `ECHO_DEBUG_ENABLED` | `y` | master switch; off compiles the component down to no-ops |
-| `ECHO_DEBUG_GESTURE_OVERLAY` | `y` | draw the last gesture at all |
-| `ECHO_DEBUG_GESTURE_PANEL` | `AUX` | `AUX`, `MAIN` or `BOTH`; the 3.5" panel keeps the box clear of the Charlie UI |
-| `ECHO_DEBUG_GESTURE_HOLD_MS` | `4000` | after this long the box greys out and reports the age; `0` keeps the gesture highlighted until the next one |
+| `ECHO_DEBUG_GESTURE_OVERLAY` | `n` | draw the last gesture at all; off means no box on screen, logging only |
+| `ECHO_DEBUG_GESTURE_PANEL` | — | `AUX`, `MAIN` or `BOTH`; only used while the overlay is on (the 3.5" panel keeps the box clear of the Charlie UI) |
+| `ECHO_DEBUG_GESTURE_HOLD_MS` | — | after this long the box greys out and reports the age; `0` keeps the gesture highlighted until the next one; only used while the overlay is on |
 | `ECHO_DEBUG_LOG_GESTURES` | `y` | log every gesture and raise the `echo_gesture` tag to DEBUG |
+
+With `ECHO_DEBUG_GESTURE_OVERLAY` off (the project default) the readout box
+described below is not built: `echo_debug` only logs gestures on the console.
 
 `echo_debug_init()` (called from `app_main` right after `echo_status_init()`)
 subscribes to `ECHO_EVT_AIR_GESTURE` and `ECHO_EVT_GESTURE` and starts one task.
@@ -366,7 +370,11 @@ Because `CONFIG_ESP_WIFI_ENABLED` is not set, `WIFI_REMOTE_EVENT` is an alias of
 | Kconfig | Default | Note |
 | --- | --- | --- |
 | `ECHO_WIFI_ENABLED` | `y` | disable for display-only bring-up |
-| `ECHO_WIFI_SSID` / `_PASSWORD` | `""` | empty SSID = not provisioned: `echo_wifi_init()` returns `ESP_ERR_INVALID_STATE` instead of scanning forever |
+| `ECHO_WIFI_SSID` / `_PASSWORD` | removed | Wi-Fi credentials are entered through the setup portal (`echo_provision`) and stored in NVS (namespace `echo_wifi`); there is no build-time option. Empty NVS = unprovisioned, so `echo_wifi_start()` brings up the configuration SoftAP |
+| `ECHO_WIFI_CONFIG_AP_ENABLED` | `y` | setup SoftAP ("configuration mode") when unprovisioned, or after `ECHO_WIFI_CONFIG_AP_AFTER_RETRIES` failed associations (`0` = never) |
+| `ECHO_WIFI_CONFIG_AP_SSID` / `_PASSWORD` | `"EchoCook-Setup"` / `""` | AP name and password (empty = open) |
+| `ECHO_WIFI_AP_IP` | `"192.168.4.1"` | address the setup portal is served on (shown on the panel) |
+| `ECHO_PROVISION_ENABLED` | `y` | `echo_provision` serves a Wi-Fi + Charlie-server form on that AP; saving persists to NVS and reboots |
 | `ECHO_WIFI_MAX_RETRY` | `0` | 0 = retry forever |
 | `ECHO_WIFI_RETRY_DELAY_MS` | `3000` | armed with `esp_timer`, never `vTaskDelay()` inside the event handler |
 | `ECHO_WIFI_HOSTNAME` | `echo-cook` | DHCP hostname |

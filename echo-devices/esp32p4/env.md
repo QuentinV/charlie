@@ -62,6 +62,11 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_DISPLAY_SPI_BL_GPIO` | 3.5" SPI panel backlight GPIO | `27` | `-1` = BL pin tied to 3V3: the panel still runs but the GPIO is never driven |
 | `CONFIG_ECHO_DISPLAY_TOUCH_ENABLED` | Touch on the 10.1" (GT911/GT9271) | `y` | touch task not started; no `ECHO_EVT_GESTURE`, no LVGL pointer indev |
 | `CONFIG_ECHO_WIFI_ENABLED` | Hosted Wi-Fi station (P4 → C6 over SDIO) | `y` | `echo_wifi_connect()` not called; skips the hosted `esp_wifi_init()` RPC wait |
+| `CONFIG_ECHO_WIFI_CONFIG_AP_ENABLED` | Setup SoftAP ("configuration mode") when unprovisioned/unreachable | `y` | `echo_wifi` never falls back to a SoftAP; an empty SSID just logs and stays offline |
+| `CONFIG_ECHO_WIFI_CONFIG_AP_SSID` | Setup SoftAP name | `"EchoCook-Setup"` | — |
+| `CONFIG_ECHO_WIFI_CONFIG_AP_AFTER_RETRIES` | Failed associations before the setup AP replaces the station | `10` | `0` = never fall back: keep retrying the stored network forever |
+| `CONFIG_ECHO_WIFI_AP_IP` | Setup AP IPv4 address (portal URL) | `"192.168.4.1"` | — |
+| `CONFIG_ECHO_PROVISION_ENABLED` | Setup portal (`echo_provision`) on the configuration AP | `y` | `echo_provision_init()` no-ops; the setup AP has no HTTP form |
 | `CONFIG_ECHO_HA_ENABLED` | Charlie server WebSocket client | `y` | `echo_ha_start()` not called |
 | `CONFIG_ECHO_SENSORS_DHT22_ENABLED` | DHT22 temperature/humidity | `y` | no `ECHO_EVT_TEMPERATURE`, GPIO5 unused |
 | `CONFIG_ECHO_SENSORS_PAJ7620_ENABLED` | PAJ7620U2 air gestures | `y` | no `ECHO_EVT_AIR_GESTURE`, no extra I2C traffic |
@@ -85,12 +90,14 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 > `echo_screen`.
 >
 > `echo_debug` is the other diagnostic sibling and is persistent instead of
-> one-shot: with `CONFIG_ECHO_DEBUG_ENABLED=y` it writes the last recognised
-> gesture in the corner of the 3.5" panel (`ECHO_DEBUG_GESTURE_PANEL`), raw
-> sensor flags included, on that display's LVGL top layer so the Charlie UI is
-> neither replaced nor blocked. It needs `echo_ui`; the PAJ7620U2 must be on for
-> air gestures to reach it. Turn it off for a build that should show no
-> diagnostics.
+> one-shot: with `CONFIG_ECHO_DEBUG_ENABLED=y` it logs every gesture on the
+> console (`ECHO_DEBUG_LOG_GESTURES`) and, when the on-screen HUD is enabled,
+> writes the last recognised gesture in the corner of the 3.5" panel
+> (`ECHO_DEBUG_GESTURE_OVERLAY` + `ECHO_DEBUG_GESTURE_PANEL`), raw sensor flags
+> included, on that display's LVGL top layer so the Charlie UI is neither
+> replaced nor blocked. The HUD is off in this project (logging only). It needs
+> `echo_ui`; the PAJ7620U2 must be on for air gestures to reach it. Turn it off
+> for a build that should show no diagnostics.
 
 
 ## Preset — STEP 1: 10.1" screen only
@@ -143,7 +150,7 @@ The 10.1" shows the slate boot screen, then the recipe screen.
 | --- | --- | --- |
 | 2 | `..._DISPLAY_SPI_ENABLED=y` | `aux=up`; the 3.5" shows the boot screen / UI |
 | 3 | `..._SENSORS_DHT22_ENABLED=y` | `temperature: up` + `event: .. degC, .. %RH` every 5 s |
-| 4 | `..._SENSORS_PAJ7620_ENABLED=y` | `gesture: up` + `event: air gesture N` + the gesture name in the corner of the 3.5" (`echo_debug`, needs `CONFIG_ECHO_DEBUG_ENABLED=y`) |
+| 4 | `..._SENSORS_PAJ7620_ENABLED=y` | `gesture: up` + `event: air gesture N` (the 3.5" HUD is off; `echo_debug` logs gestures to the console with `CONFIG_ECHO_DEBUG_LOG_GESTURES=y`) |
 | 5 | `..._WIFI_ENABLED=y` (+ SSID/password in the `echo_wifi` menu) | `wifi: online` (or `pending`) |
 | 6 | `..._HA_ENABLED=y` (+ `CONFIG_ECHO_HA_SERVER_IP`) | `event: charlie server connected` |
 | 7 | `..._WAKEWORD_ENGINE_ENABLED=y` | engine attaches; the TFLite runtime gets linked in |

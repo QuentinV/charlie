@@ -55,8 +55,35 @@ esp_err_t echo_wifi_get_mac(char *buf, size_t size);
 /** @brief RSSI of the current AP, or 0 when not connected. */
 int8_t echo_wifi_rssi(void);
 
-/** @brief SSID from Kconfig (may be empty when the station is unconfigured). */
+/** @brief Active station SSID (NVS, else Kconfig; empty when unconfigured). */
 const char *echo_wifi_ssid(void);
+
+/**
+ * @brief True while the "configuration mode" setup SoftAP is running.
+ *
+ * echo_wifi starts it when the station has no credentials, or (with
+ * CONFIG_ECHO_WIFI_CONFIG_AP_AFTER_RETRIES > 0) after that many failed
+ * associations. echo_provision serves the setup page on it, and the panels show
+ * the AP name / IP / instructions instead of the "waiting for UI" fallback.
+ */
+bool echo_wifi_config_mode_active(void);
+
+/** @brief SSID of the setup AP (from Kconfig; valid even before it is up). */
+const char *echo_wifi_ap_ssid(void);
+
+/** @brief Copy the setup AP's IPv4 address (CONFIG_ECHO_WIFI_AP_IP default). */
+esp_err_t echo_wifi_ap_ip(char *buf, size_t size);
+
+/**
+ * @brief Persist new station credentials to NVS.
+ *
+ * Takes effect on the next echo_wifi_start()/reboot; echo_provision calls this
+ * from the setup page. An empty @p ssid is rejected; @p password may be NULL.
+ */
+esp_err_t echo_wifi_save_credentials(const char *ssid, const char *password);
+
+/** @brief Stop the setup AP and return to the idle (station) state. */
+esp_err_t echo_wifi_config_mode_stop(void);
 
 /** @brief Failed connection attempts since the last successful association. */
 int32_t echo_wifi_retry_count(void);

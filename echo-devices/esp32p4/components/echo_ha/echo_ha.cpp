@@ -591,6 +591,26 @@ esp_err_t echo_ha_get_server(char *ip, size_t size, uint16_t *port)
     return ESP_OK;
 }
 
+esp_err_t echo_ha_save_server(const char *ip, uint16_t port)
+{
+    if (ip == nullptr || ip[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Persist in the same form echo_ha_init() reads back on the next boot. The
+     * running client is intentionally left alone: the setup portal reboots to
+     * apply the change, which is simpler and safer than a live reconnect. */
+    char combined[40];
+    snprintf(combined, sizeof(combined), "%s:%u", ip,
+             (unsigned)(port != 0 ? port : ECHO_HA_DEFAULT_PORT));
+    esp_err_t err = nvs_store(kNvsKeyServerIp, combined);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not persist server %s: %s", combined, esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "server persisted as %s (takes effect on restart)", combined);
+    return ESP_OK;
+}
+
 esp_err_t echo_ha_send_utterance_start(void)
 {
     return send_text(ECHO_HA_MARK_START, sizeof(ECHO_HA_MARK_START) - 1);

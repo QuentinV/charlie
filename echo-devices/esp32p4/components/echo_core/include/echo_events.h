@@ -41,6 +41,8 @@ typedef enum {
     ECHO_EVT_UI_BUNDLE_LOADED, /*!< Bundle parsed and cached. payload: echo_ui_bundle_t.      */
     ECHO_EVT_UI_PAGE_CHANGED,  /*!< A page became visible. payload: echo_ui_page_t.           */
     ECHO_EVT_UI_ACTION,        /*!< A widget action fired. payload: echo_ui_action_evt_t.      */
+    /* Provisioning — appended so existing ids keep their values. */
+    ECHO_EVT_WIFI_CONFIG_MODE, /*!< Setup AP up/down. payload: echo_wifi_config_t.            */
     ECHO_EVT_MAX
 } echo_event_id_t;
 
@@ -104,6 +106,20 @@ typedef struct {
     bool connected;
     int8_t rssi;
 } echo_net_status_t;
+
+/**
+ * Payload of ECHO_EVT_WIFI_CONFIG_MODE (echo_wifi).
+ *
+ * Posted when the station could not be provisioned/associated and the
+ * configuration SoftAP is (de)activated. `active == false` with an empty
+ * `ap_ssid` means the device left configuration mode (it associated, or the
+ * feature is off).
+ */
+typedef struct {
+    bool active;      /*!< True while the setup SoftAP is running.         */
+    char ap_ssid[33]; /*!< SSID of the setup AP (empty when inactive).     */
+    char ap_ip[16];   /*!< Setup AP address, e.g. "192.168.4.1".           */
+} echo_wifi_config_t;
 
 /** Payload of ECHO_EVT_HA_STATUS. */
 typedef struct {

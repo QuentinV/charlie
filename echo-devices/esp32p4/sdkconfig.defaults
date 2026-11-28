@@ -109,14 +109,42 @@ CONFIG_ESP_HOSTED_SDIO_PIN_D3=17
 CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=54
 
 # --- Network provisioning (echo_wifi / echo_ha) --------------------------------
-# These are Kconfig options, not defaults: set them in menuconfig, or uncomment
-# and fill in the values here before a build that must reach the Charlie server.
-# Leaving them empty is a valid offline build (the station refuses to scan and
-# echo_ha logs "no server configured").
-# CONFIG_ECHO_WIFI_SSID="my-ssid"
-# CONFIG_ECHO_WIFI_PASSWORD="my-password"
+# Wi-Fi credentials are NOT configured here: they are entered through the setup
+# portal (echo_provision) on the configuration SoftAP and stored in NVS
+# (namespace "echo_wifi"). The Charlie server below is only a build-time
+# default - the same portal can also set it at runtime (NVS namespace "echo_ha").
 # CONFIG_ECHO_HA_SERVER_IP="192.168.1.10"
 # CONFIG_ECHO_HA_PORT=9303
+
+# Bring the hosted station up at boot and, when it has no credentials (or keeps
+# failing), start the "configuration mode" SoftAP + captive portal.
+CONFIG_ECHO_WIFI_ENABLED=y
+
+# --- Configuration mode (echo_wifi SoftAP + echo_provision portal) -------------
+# When the station is unprovisioned, or after ECHO_WIFI_CONFIG_AP_AFTER_RETRIES
+# failed associations (0 = never fall back: keep retrying the stored network
+# forever), echo_wifi starts a SoftAP and echo_provision serves a setup page on
+# it. The panels show the AP name / IP / instructions instead of the
+# "waiting for UI" fallback.
+CONFIG_ECHO_WIFI_CONFIG_AP_ENABLED=y
+CONFIG_ECHO_WIFI_CONFIG_AP_SSID="EchoCook-Setup"
+# Empty password = open AP (a captive portal on an open AP is the usual setup
+# flow; set a password for a WPA2-protected setup network).
+CONFIG_ECHO_WIFI_CONFIG_AP_PASSWORD=""
+CONFIG_ECHO_WIFI_CONFIG_AP_CHANNEL=1
+CONFIG_ECHO_WIFI_CONFIG_AP_AFTER_RETRIES=10
+CONFIG_ECHO_WIFI_AP_IP="192.168.4.1"
+# PMF (802.11w) capability bit in the station. Leave y normally; set n to test an
+# AP that rejects the handshake with the PMF bit set.
+CONFIG_ECHO_WIFI_PMF_CAPABLE=y
+# One-shot recovery: set y, flash once to clear the stored credentials, then set
+# back to n. The device falls back to the setup portal for re-provisioning.
+# CONFIG_ECHO_WIFI_ERASE_CREDENTIALS=y
+
+# Captive-portal HTTP server.
+CONFIG_ECHO_PROVISION_ENABLED=y
+CONFIG_ECHO_PROVISION_HTTP_PORT=80
+CONFIG_ECHO_PROVISION_REBOOT_ON_SAVE=y
 
 # --- Audio: ES8311 codec + NS4150B PA (echo_audio / echo_voice) ----------------
 # The onboard microphone (ES8311 ADC) and the speaker (ES8311 DAC -> NS4150B) share
@@ -159,16 +187,16 @@ CONFIG_ECHO_STATUS_PLAY_SOUND=y
 # CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT is not set
 CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
 
-# --- Debug overlay (echo_debug) ------------------------------------------------
-# Bring-up aid: with the PAJ7620U2 gesture sensor on (see the sensors section
-# above), echo_debug paints the last recognised gesture in a corner of the 3.5"
-# panel. The readout lives on that display's LVGL top layer, so it stays visible
-# above the Charlie UI and never swallows a touch. The component's own Kconfig
-# default is off; this is the project opting in.
+# --- Gesture debug logging (echo_debug) ----------------------------------------
+# The on-screen HUD is off (CONFIG_ECHO_DEBUG_GESTURE_OVERLAY is not set): no box
+# is drawn on the 3.5" panel. echo_debug stays enabled so the gesture path can
+# still be checked from the console — CONFIG_ECHO_DEBUG_LOG_GESTURES logs every
+# gesture and raises the echo_gesture tag to DEBUG. The component's own Kconfig
+# default is off; this is the project opting in to logging only. The explicit
+# "is not set" line is required: ECHO_DEBUG_GESTURE_OVERLAY has default y while
+# ECHO_DEBUG_ENABLED is on, so omitting it would re-enable the HUD.
 CONFIG_ECHO_DEBUG_ENABLED=y
-CONFIG_ECHO_DEBUG_GESTURE_OVERLAY=y
-CONFIG_ECHO_DEBUG_GESTURE_PANEL_AUX=y
-CONFIG_ECHO_DEBUG_GESTURE_HOLD_MS=4000
+# CONFIG_ECHO_DEBUG_GESTURE_OVERLAY is not set
 CONFIG_ECHO_DEBUG_LOG_GESTURES=y
 
 # --- SNTP (echo_wifi) ---------------------------------------------------------

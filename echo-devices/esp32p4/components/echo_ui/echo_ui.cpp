@@ -64,7 +64,8 @@ static const char *TAG = "echo_ui";
 
 /* Message screen copy limits (the command queue copies these). */
 #define UI_MSG_TITLE_MAX 48
-#define UI_MSG_BODY_MAX  192
+/* Roomy enough for the Wi-Fi setup instructions pushed by echo_provision. */
+#define UI_MSG_BODY_MAX  256
 
 /* Palette (RGB hex, dark UI). Matches the bundle theme defaults. */
 #define UI_COL_BG    0x0E1216
@@ -434,6 +435,28 @@ esp_err_t echo_ui_show_message(const char *title, const char *body)
         return ESP_ERR_INVALID_STATE;
     }
     return ui_enqueue_message(title, body);
+}
+
+esp_err_t echo_ui_show_waiting(void)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ui_enqueue_message(UI_WAITING_TITLE, UI_WAITING_BODY);
+}
+
+esp_err_t echo_ui_show_wifi_setup(const char *ap_ssid, const char *ap_ip)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char body[UI_MSG_BODY_MAX];
+    snprintf(body, sizeof(body),
+             "Connect to Wi-Fi \"%s\", then open http://%s in a browser and "
+             "enter your Wi-Fi name, password and the Charlie server address.",
+             ap_ssid != NULL ? ap_ssid : "EchoCook-Setup",
+             ap_ip != NULL ? ap_ip : "192.168.4.1");
+    return ui_enqueue_message("Wi-Fi setup", body);
 }
 
 esp_err_t echo_ui_set_service_hook(echo_ui_service_fn_t fn, void *ctx)

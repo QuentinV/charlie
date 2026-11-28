@@ -71,6 +71,14 @@ esp_err_t echo_ha_set_server(const char *ip, uint16_t port);
 /** @brief Copy the active server address; @p port may be NULL. */
 esp_err_t echo_ha_get_server(char *ip, size_t size, uint16_t *port);
 
+/**
+ * @brief Persist a Charlie server address to NVS without touching the client.
+ *
+ * Used by echo_provision: the value is read back by echo_ha_init() on the next
+ * boot. @p port == 0 keeps ECHO_HA_DEFAULT_PORT. An empty @p ip is rejected.
+ */
+esp_err_t echo_ha_save_server(const char *ip, uint16_t port);
+
 /** @brief Send the "start" marker that opens an utterance upload. */
 esp_err_t echo_ha_send_utterance_start(void);
 

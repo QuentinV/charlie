@@ -10,20 +10,9 @@ menu "echo_wifi"
             when the C6 has no ESP-Hosted slave firmware flashed: without it
             esp_wifi_init() blocks on RPC and then times out.
 
-    config ECHO_WIFI_SSID
-        string "Wi-Fi SSID"
-        default ""
-        help
-            Empty means "not provisioned": echo_wifi_init() returns
-            ESP_ERR_INVALID_STATE instead of scanning forever. There is no
-            captive portal / SoftAP fallback in this phase.
-
-    config ECHO_WIFI_PASSWORD
-        string "Wi-Fi password"
-        default ""
-        help
-            Empty selects an open network (auth mode OPEN). Anything else is
-            connected with WPA2-PSK as the minimum accepted auth mode.
+    # Credentials are provisioned at runtime through the setup portal
+    # (echo_provision) and stored in NVS (namespace "echo_wifi"). There is no
+    # build-time SSID/password option: an empty NVS falls back to the setup AP.
 
     config ECHO_WIFI_MAX_RETRY
         int "Reconnect attempts before giving up (0 = forever)"
@@ -71,5 +60,73 @@ menu "echo_wifi"
             POSIX TZ string used to render local time, e.g. "UTC0" or
             "CET-1CEST,M3.5.0,M10.5.0/3" (Central Europe). Applied with
             setenv("TZ", ...)/tzset() when SNTP starts.
+
+    config ECHO_WIFI_CONFIG_AP_ENABLED
+        bool "Start a setup SoftAP when the station is unprovisioned/unreachable"
+        default y
+        help
+            When the station has no credentials (empty ECHO_WIFI_SSID and no NVS
+            entry), or it keeps failing to associate, bring up a SoftAP instead
+            of scanning forever. echo_provision serves the setup page on it and
+            the panels show the AP name / IP / instructions rather than the
+            "Waiting for UI from Charlie" fallback.
+
+    config ECHO_WIFI_CONFIG_AP_SSID
+        string "Setup SoftAP SSID"
+        default "EchoCook-Setup"
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+
+    config ECHO_WIFI_CONFIG_AP_PASSWORD
+        string "Setup SoftAP password (empty = open)"
+        default ""
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+        help
+            Empty selects an open AP (the usual captive-portal flow). Anything
+            shorter than 8 characters also falls back to open with a warning,
+            because WPA2 needs at least 8.
+
+    config ECHO_WIFI_CONFIG_AP_CHANNEL
+        int "Setup SoftAP channel"
+        range 1 13
+        default 1
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+
+    config ECHO_WIFI_CONFIG_AP_AFTER_RETRIES
+        int "Failed associations before switching to the setup AP (0 = never)"
+        range 0 100
+        default 10
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+        help
+            After this many failed association attempts the station is replaced
+            by the setup AP so the user can re-enter credentials. 0 disables
+            the switch: the station then keeps retrying forever (the resilient
+            kitchen-appliance behaviour that preceded the setup portal).
+
+    config ECHO_WIFI_AP_IP
+        string "Setup SoftAP IPv4 address"
+        default "192.168.4.1"
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+        help
+            Address the setup AP serves the portal on. Shown on the panel and
+            used as the captive-portal URL.
+
+    config ECHO_WIFI_PMF_CAPABLE
+        bool "Advertise PMF (802.11w) capability in the station"
+        default y
+        help
+            Sets wifi_config.sta.pmf_cfg.capable. true is the ESP-IDF default
+            and is right for WPA2/WPA3 mixed networks. Try n only to work
+            around an AP that rejects the handshake when the PMF bit is set
+            (symptom: WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT / CONNECTION_FAIL on a
+            plain WPA2-AES network).
+
+    config ECHO_WIFI_ERASE_CREDENTIALS
+        bool "Erase stored Wi-Fi credentials at boot (one-shot)"
+        default n
+        help
+            Clears the NVS namespace "echo_wifi" on every boot, so the device
+            falls back to the setup portal for re-provisioning. Useful after a
+            provisioning bug: turn it on, flash once, re-enter the credentials
+            through the portal, then turn it back off.
 
 endmenu

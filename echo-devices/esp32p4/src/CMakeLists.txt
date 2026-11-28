@@ -23,4 +23,4 @@ idf_component_register(SRCS ${app_sources}
                                 echo_wakeword echo_core echo_display echo_ui
                                 echo_screen echo_wifi echo_ha echo_sensors
                                 echo_audio echo_voice echo_status
-                                echo_debug)
+                                echo_debug echo_provision)

@@ -128,13 +128,16 @@ static int st_collect(st_fact_t *f, int max)
 
     if (n < max) { /* Wi-Fi */
 #if CONFIG_ECHO_WIFI_ENABLED
-        if (echo_wifi_is_connected()) {
+        if (echo_wifi_config_mode_active()) {
+            char ap_ip[16] = {};
+            echo_wifi_ap_ip(ap_ip, sizeof(ap_ip));
+            snprintf(buf, sizeof(buf), "setup AP %s", ap_ip);
+            st_set(&f[n++], "Wi-Fi", buf, ST_COL_WARN);
+        } else if (echo_wifi_is_connected()) {
             char ip[16] = {};
             echo_wifi_get_ip(ip, sizeof(ip));
             snprintf(buf, sizeof(buf), "%s  %ddBm", ip, (int)echo_wifi_rssi());
             st_set(&f[n++], "Wi-Fi", buf, ST_COL_OK);
-        } else if (echo_wifi_ssid()[0] == '\0') {
-            st_set(&f[n++], "Wi-Fi", "not provisioned", ST_COL_WARN);
         } else {
             snprintf(buf, sizeof(buf), "joining \"%s\" (retry %ld)",
                      echo_wifi_ssid(), (long)echo_wifi_retry_count());

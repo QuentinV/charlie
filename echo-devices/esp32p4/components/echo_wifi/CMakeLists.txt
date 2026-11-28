@@ -9,6 +9,6 @@
 idf_component_register(
     SRCS "echo_wifi.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES esp_wifi esp_netif esp_event esp_timer echo_core
-    PRIV_REQUIRES esp_hw_support
+    REQUIRES esp_wifi esp_netif esp_event esp_timer echo_core nvs_flash
+    PRIV_REQUIRES esp_hw_support espressif__esp_hosted
 )

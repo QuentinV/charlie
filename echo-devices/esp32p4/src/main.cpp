@@ -41,6 +41,7 @@
 #include "echo_display.h"
 #include "echo_events.h"
 #include "echo_ha.h"
+#include "echo_provision.h"
 #include "echo_screen.h"
 #include "echo_sensors.h"
 #include "echo_status.h"
@@ -172,6 +173,31 @@ static void echo_wake_accuracy_handler(void *arg, esp_event_base_t base, int32_t
     }
 }
 
+/* While the device is in Wi-Fi "configuration mode" both panels show the setup
+ * SoftAP name and the portal URL instead of "Waiting for UI from Charlie": that
+ * address is the only thing the user needs to finish provisioning. */
+#if CONFIG_ECHO_WIFI_CONFIG_AP_ENABLED
+static void echo_config_mode_handler(void *arg, esp_event_base_t base, int32_t id,
+                                     void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+
+    const echo_wifi_config_t *cfg = (const echo_wifi_config_t *)data;
+    if (cfg == nullptr) {
+        return;
+    }
+    if (cfg->active) {
+        ESP_LOGI(TAG, "wifi setup mode: join \"%s\", open http://%s/",
+                 cfg->ap_ssid, cfg->ap_ip);
+        (void)echo_ui_show_wifi_setup(cfg->ap_ssid, cfg->ap_ip);
+    } else {
+        (void)echo_ui_show_waiting();
+    }
+}
+#endif /* CONFIG_ECHO_WIFI_CONFIG_AP_ENABLED */
+
 /* FreeRTOS calls app_main from C; without extern "C" the C++ name is mangled. */
 extern "C" void app_main(void)
 {
@@ -255,6 +281,21 @@ extern "C" void app_main(void)
      *     costs log lines, never boot time. */
     ESP_ERROR_CHECK(echo_event_bus_subscribe(ECHO_EVT_HA_WAKE_ACCURACY,
                                              echo_wake_accuracy_handler, NULL));
+
+    /* Setup portal. It serves the Wi-Fi / Charlie form on the configuration
+     * SoftAP. Subscribe to the config-mode event before echo_wifi_connect() so
+     * the panels switch to the setup instructions the moment the AP comes up. */
+#if CONFIG_ECHO_WIFI_CONFIG_AP_ENABLED
+    ESP_ERROR_CHECK(echo_event_bus_subscribe(ECHO_EVT_WIFI_CONFIG_MODE,
+                                             echo_config_mode_handler, NULL));
+#endif
+#if CONFIG_ECHO_PROVISION_ENABLED
+    err = echo_provision_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "setup portal idle: %s", esp_err_to_name(err));
+    }
+#endif
+
 #if CONFIG_ECHO_WIFI_ENABLED
     err = echo_wifi_connect();
     if (err != ESP_OK) {
@@ -265,9 +306,16 @@ extern "C" void app_main(void)
         /* Short, bounded wait: enough for a warm C6 to associate, short enough
          * not to delay the boot screen on a cold one. */
         bool online = echo_wifi_wait_connected(5000);
-        ESP_LOGI(TAG, "wifi: %s (ssid \"%s\", retries %ld)",
-                 online ? "online" : "pending", echo_wifi_ssid(),
-                 (long)echo_wifi_retry_count());
+        if (echo_wifi_config_mode_active()) {
+            char ap_ip[16] = {};
+            echo_wifi_ap_ip(ap_ip, sizeof(ap_ip));
+            ESP_LOGW(TAG, "wifi: configuration mode - join \"%s\", open http://%s/",
+                     echo_wifi_ap_ssid(), ap_ip);
+        } else {
+            ESP_LOGI(TAG, "wifi: %s (ssid \"%s\", retries %ld)",
+                     online ? "online" : "pending", echo_wifi_ssid(),
+                     (long)echo_wifi_retry_count());
+        }
     }
 #else
     ESP_LOGW(TAG, "Wi-Fi disabled in Kconfig: the Charlie client stays offline");

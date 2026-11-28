@@ -51,6 +51,23 @@ bool echo_ui_ready(void);
 esp_err_t echo_ui_show_message(const char *title, const char *body);
 
 /**
+ * @brief Show the "Waiting for UI from Charlie" fallback on both panels.
+ *
+ * Restores the boot message; used when the device leaves configuration mode
+ * without a Charlie bundle to show yet.
+ */
+esp_err_t echo_ui_show_waiting(void);
+
+/**
+ * @brief Show the Wi-Fi setup instructions on both panels.
+ *
+ * Used while the device is in "configuration mode": the user is told which
+ * SoftAP to join and the URL of the setup portal served by echo_provision. It
+ * replaces the "waiting for UI" message until a Charlie bundle takes over.
+ */
+esp_err_t echo_ui_show_wifi_setup(const char *ap_ssid, const char *ap_ip);
+
+/**
  * @brief Service callback, run on the UI task inside the LVGL lock.
  *
  * The bundle renderer uses this to apply pending work (page swaps, variable
