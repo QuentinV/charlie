@@ -93,6 +93,11 @@ Rules that follow from the table:
    stop the other.
 4. `echo_display_show_boot_screen()` — solid slate fill on every ready panel.
 5. `echo_display_touch_init()` — only when the DSI panel is up.
+5b. `echo_power_init()` — panel power policy. Owns both backlights: the 10.1"
+   panel starts awake and sleeps after `CONFIG_ECHO_POWER_MAIN_IDLE_MS` with no
+   recorded user action (wake word, touch, or air gesture keep it lit); the 3.5"
+   panel stays dark until the bundle renderer reports a page for it. Needs the
+   panels, so it runs after them and before LVGL.
 6. `echo_ui_init()` — LVGL displays, recipe screens, touch indev and UI task.
 7. `echo_wifi_connect()` — hosted station start; then a bounded 5 s wait so the
    log reports `online`/`pending`. Both calls return immediately.
@@ -119,7 +124,8 @@ services can react without checking return codes at boot.
 | --- | --- |
 | `echo_core` | `echo_events.h` (event ids, payloads), `echo_event_bus.cpp`, `echo_storage.{h,cpp}` (NVS, SPIFFS, UTF-8 file helpers). |
 | `echo_debug` | Debug overlay (`echo_debug.{h,cpp}`): paints the last recognised gesture on the LVGL top layer of a panel so a gesture can be checked without a console. Gated by `ECHO_DEBUG_ENABLED`, driven by `ECHO_EVT_AIR_GESTURE` / `ECHO_EVT_GESTURE`. Diagnostic sibling of `echo_status`, not a second UI owner. |
-| `echo_display` | `echo_display.{h,cpp}` facade, `echo_display_dsi.cpp` (JD9365), `echo_display_spi.cpp` (ST7796/ILI9488), `echo_display_touch.cpp` (GT911/GT9271 gestures + raw samples). |
+| `echo_display` | `echo_display.{h,cpp}` facade, `echo_display_dsi.cpp` (JD9365), `echo_display_spi.cpp` (ST7796/ILI9488), `echo_display_touch.cpp` (GT911/GT9271 gestures + raw samples). `echo_display_set_backlight()` switches either panel's light. |
+| `echo_power` | Panel idle-sleep policy (`echo_power.{h,cpp}`): owns both backlights. Lights the 3.5" panel only when the active bundle targets it and sleeps the panels after a configurable idle window; wakes on `ECHO_EVT_WAKE_WORD`, `ECHO_EVT_GESTURE`, `ECHO_EVT_AIR_GESTURE` (PAJ7620U2 WAVE/FORWARD = the proximity trigger) and `ECHO_EVT_HA_TTS_START`. Gated by `ECHO_POWER_ENABLED`. |
 | `echo_sensors` | `echo_sensors.{h,cpp}` facade, `echo_sensor_dht22.cpp` (bit-banged temperature/humidity), `echo_sensor_paj7620.cpp` (air gestures over the display's I2C bus). Publishes `ECHO_EVT_TEMPERATURE` and `ECHO_EVT_AIR_GESTURE`. |
 | `echo_ui` | LVGL 9 port (`echo_ui.cpp`), DejaVu-based Latin-1 fonts, main/aux screens, recipe list → detail flow. |
 | `echo_wakeword` | Existing "Hey Charlie" policy layer and optional TFLite engine. |

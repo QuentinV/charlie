@@ -121,6 +121,21 @@ typedef struct {
  */
 bool echo_display_touch_read(echo_touch_point_t *point);
 
+/**
+ * @brief Switch a panel's backlight on or off.
+ *
+ * The 10.1" DSI backlight is a register bit on the I2C expander (0x45, register
+ * 0x96: 0xFF on / 0x00 off); the 3.5" SPI backlight is CONFIG_ECHO_DISPLAY_SPI_BL_GPIO.
+ * Idempotent: a call that does not change the state returns without touching the
+ * bus. When the panel has no software backlight (SPI BL GPIO = -1) this returns
+ * ESP_ERR_NOT_SUPPORTED. The panel keeps scanning/rendering either way — only the
+ * light is switched, so this is the cheap way to "sleep" a panel.
+ */
+esp_err_t echo_display_set_backlight(echo_display_id_t id, bool on);
+
+/** @brief Last backlight state of a panel (true when it cannot be controlled). */
+bool echo_display_backlight_on(echo_display_id_t id);
+
 #ifdef __cplusplus
 }
 #endif

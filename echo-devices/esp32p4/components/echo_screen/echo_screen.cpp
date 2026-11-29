@@ -20,6 +20,8 @@
 #include "freertos/semphr.h"
 
 #include "echo_events.h"
+#include "echo_display.h"
+#include "echo_power.h"
 #include "echo_screen.h"
 #include "echo_screen_internal.h"
 #include "echo_storage.h"
@@ -117,6 +119,11 @@ static void install_pending(void)
             es_actions_show((echo_screen_t)panel, def);
         }
     }
+
+    /* Tell the power policy which panels the template wants lit: the 10.1" panel
+     * always carries the UI, the 3.5" one only when the bundle targets it. */
+    echo_power_panel_active(ECHO_DISPLAY_MAIN, true);
+    echo_power_panel_active(ECHO_DISPLAY_AUX, s_bundle->targets_default[1] != 0xFF);
 
     echo_ui_bundle_t ev = {0};
     ev.rev = s_bundle->rev;

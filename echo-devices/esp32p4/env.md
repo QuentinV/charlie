@@ -61,6 +61,10 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_DISPLAY_SPI_ENABLED` | 3.5" SPI panel (ST7796/ILI9488) = `ECHO_DISPLAY_AUX` | `y` | `echo_display_spi_*` stubs return `NOT_SUPPORTED`/`false`; `aux` down |
 | `CONFIG_ECHO_DISPLAY_SPI_BL_GPIO` | 3.5" SPI panel backlight GPIO | `27` | `-1` = BL pin tied to 3V3: the panel still runs but the GPIO is never driven |
 | `CONFIG_ECHO_DISPLAY_TOUCH_ENABLED` | Touch on the 10.1" (GT911/GT9271) | `y` | touch task not started; no `ECHO_EVT_GESTURE`, no LVGL pointer indev |
+| `CONFIG_ECHO_POWER_ENABLED` | Panel idle-sleep policy (`echo_power`) | `y` | both backlights are left as `echo_display` set them (both lit) |
+| `CONFIG_ECHO_POWER_MAIN_IDLE_MS` | 10.1" panel idle sleep before its backlight goes off | `1800000` (30 min) | `0` = the 10.1" panel never sleeps |
+| `CONFIG_ECHO_POWER_AUX_ENABLED` | Drive the 3.5" panel backlight from this policy | `y` | the 3.5" backlight is left as `echo_display` set it |
+| `CONFIG_ECHO_POWER_AUX_IDLE_MS` | 3.5" panel idle sleep once a template lit it | `1800000` (30 min) | `0` = stay lit while the template targets it |
 | `CONFIG_ECHO_WIFI_ENABLED` | Hosted Wi-Fi station (P4 → C6 over SDIO) | `y` | `echo_wifi_connect()` not called; skips the hosted `esp_wifi_init()` RPC wait |
 | `CONFIG_ECHO_WIFI_CONFIG_AP_ENABLED` | Setup SoftAP ("configuration mode") when unprovisioned/unreachable | `y` | `echo_wifi` never falls back to a SoftAP; an empty SSID just logs and stays offline |
 | `CONFIG_ECHO_WIFI_CONFIG_AP_SSID` | Setup SoftAP name | `"EchoCook-Setup"` | — |

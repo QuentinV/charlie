@@ -100,6 +100,7 @@ typedef struct {
 static spi_panel_t s_panel;
 static SemaphoreHandle_t s_trans_done;
 static bool s_ready;
+static bool s_backlight_on = true;
 
 static esp_err_t tx_cmd(uint8_t cmd, const uint8_t *params, size_t len)
 {
@@ -479,6 +480,7 @@ esp_err_t echo_display_spi_init(void)
 #if CONFIG_ECHO_DISPLAY_SPI_BL_GPIO >= 0
     ESP_RETURN_ON_ERROR(gpio_set_level((gpio_num_t)CONFIG_ECHO_DISPLAY_SPI_BL_GPIO, 1),
                         TAG, "backlight on");
+    s_backlight_on = true;
 #endif
 
 #if defined(CONFIG_ECHO_DISPLAY_SPI_SELFTEST)
@@ -499,6 +501,39 @@ bool echo_display_spi_ready(void)
 esp_lcd_panel_handle_t echo_display_spi_panel(void)
 {
     return s_ready ? &s_panel.base : NULL;
+}
+
+esp_err_t echo_display_spi_set_backlight(bool on)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (on == s_backlight_on) {
+        return ESP_OK; /* idempotent */
+    }
+#if CONFIG_ECHO_DISPLAY_SPI_BL_GPIO >= 0
+    esp_err_t err = gpio_set_level((gpio_num_t)CONFIG_ECHO_DISPLAY_SPI_BL_GPIO, on ? 1 : 0);
+    if (err == ESP_OK) {
+        s_backlight_on = on;
+        ESP_LOGI(TAG, "backlight %s (GPIO%d)", on ? "on" : "off",
+                 (int)CONFIG_ECHO_DISPLAY_SPI_BL_GPIO);
+    } else {
+        ESP_LOGE(TAG, "backlight set failed: %s", esp_err_to_name(err));
+    }
+    return err;
+#else
+    /* No backlight GPIO (tied to 3V3): nothing this layer can switch. */
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+bool echo_display_spi_backlight_on(void)
+{
+#if CONFIG_ECHO_DISPLAY_SPI_BL_GPIO >= 0
+    return s_backlight_on;
+#else
+    return true; /* always lit */
+#endif
 }
 
 static esp_err_t blit_rgb565(int x0, int y0, int x1, int y1, const uint16_t *pixels)
@@ -592,6 +627,8 @@ esp_err_t echo_display_spi_draw_rgb565(int x0, int y0, int x1, int y1, const uin
     (void)x0; (void)y0; (void)x1; (void)y1; (void)pixels;
     return ESP_ERR_NOT_SUPPORTED;
 }
+esp_err_t echo_display_spi_set_backlight(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
+bool      echo_display_spi_backlight_on(void)     { return true; }
 
 #endif /* CONFIG_ECHO_DISPLAY_SPI_ENABLED */
 

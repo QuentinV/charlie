@@ -17,5 +17,5 @@ idf_component_register(
          "echo_screen_actions.cpp"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
-    REQUIRES lvgl echo_ui echo_core echo_display echo_ha json esp_http_client
+    REQUIRES lvgl echo_ui echo_core echo_display echo_ha echo_power json esp_http_client
 )

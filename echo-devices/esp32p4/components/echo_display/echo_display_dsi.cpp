@@ -48,6 +48,7 @@ static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_panel_handle_t s_panel;
 static uint8_t *s_fb;
 static bool s_ready;
+static bool s_backlight_on = true;
 
 static inline void fb_store(int x, int y, uint8_t r, uint8_t g, uint8_t b)
 {
@@ -83,19 +84,24 @@ static inline void fb_store_rgb565(int x, int y, uint16_t c)
 #define DSI_BL_I2C_ADDR 0x45
 #define DSI_BL_I2C_REG  0x96
 
-static void dsi_assert_backlight(void)
+/* The backlight is one register bit on the expander: 0xFF on, 0x00 off. Returns
+ * the transfer result so the caller can react to a silent bus (the Waveshare
+ * driver ignores it, which is why this is re-asserted rather than trusted). */
+static esp_err_t dsi_write_backlight(bool on)
 {
-    const uint8_t payload[2] = { DSI_BL_I2C_REG, 0xFF };
+    const uint8_t payload[2] = { DSI_BL_I2C_REG, on ? 0xFF : 0x00 };
     esp_err_t err = i2c_master_write_to_device(DSI_BL_I2C_PORT, DSI_BL_I2C_ADDR,
                                                payload, sizeof(payload),
                                                pdMS_TO_TICKS(100));
     if (err == ESP_OK) {
-        ESP_LOGI(TAG, "backlight re-asserted (I2C%d 0x%02X reg 0x%02X = 0xFF)",
-                 DSI_BL_I2C_PORT, DSI_BL_I2C_ADDR, DSI_BL_I2C_REG);
+        ESP_LOGI(TAG, "backlight %s (I2C%d 0x%02X reg 0x%02X = 0x%02X)",
+                 on ? "on" : "off", DSI_BL_I2C_PORT, DSI_BL_I2C_ADDR, DSI_BL_I2C_REG,
+                 payload[1]);
     } else {
         ESP_LOGE(TAG, "backlight write failed: %s (I2C expander 0x%02X not answering?)",
                  esp_err_to_name(err), DSI_BL_I2C_ADDR);
     }
+    return err;
 }
 #endif
 
@@ -177,8 +183,9 @@ esp_err_t echo_display_dsi_init(void)
 #if DSI_PIN_BK_LIGHT >= 0
     ESP_RETURN_ON_ERROR(gpio_set_level((gpio_num_t)DSI_PIN_BK_LIGHT, 1), TAG, "backlight on");
 #else
-    dsi_assert_backlight();
+    (void)dsi_write_backlight(true);
 #endif
+    s_backlight_on = true;
 
     void *fb = NULL;
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(s_panel, 1, &fb),
@@ -215,6 +222,38 @@ esp_lcd_panel_handle_t echo_display_dsi_panel(void)
 void *echo_display_dsi_framebuffer(void)
 {
     return s_ready ? s_fb : NULL;
+}
+
+esp_err_t echo_display_dsi_set_backlight(bool on)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (on == s_backlight_on) {
+        return ESP_OK; /* idempotent: keep off the shared I2C bus when nothing changes */
+    }
+#if DSI_PIN_BK_LIGHT >= 0
+    esp_err_t err = gpio_set_level((gpio_num_t)DSI_PIN_BK_LIGHT, on ? 1 : 0);
+    if (err == ESP_OK) {
+        s_backlight_on = on;
+        ESP_LOGI(TAG, "backlight %s (GPIO%d)", on ? "on" : "off", (int)DSI_PIN_BK_LIGHT);
+    } else {
+        ESP_LOGE(TAG, "backlight GPIO%d set failed: %s", (int)DSI_PIN_BK_LIGHT,
+                 esp_err_to_name(err));
+    }
+    return err;
+#else
+    esp_err_t err = dsi_write_backlight(on);
+    if (err == ESP_OK) {
+        s_backlight_on = on;
+    }
+    return err;
+#endif
+}
+
+bool echo_display_dsi_backlight_on(void)
+{
+    return s_backlight_on;
 }
 
 /* Flushing the whole framebuffer keeps the zero-copy fast path: the DPI driver

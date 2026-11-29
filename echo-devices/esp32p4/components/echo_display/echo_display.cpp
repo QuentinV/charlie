@@ -74,6 +74,30 @@ void *echo_display_main_framebuffer(void)
     return echo_display_dsi_framebuffer();
 }
 
+esp_err_t echo_display_set_backlight(echo_display_id_t id, bool on)
+{
+    switch (id) {
+    case ECHO_DISPLAY_MAIN:
+        return echo_display_dsi_set_backlight(on);
+    case ECHO_DISPLAY_AUX:
+        return echo_display_spi_set_backlight(on);
+    default:
+        return ESP_ERR_INVALID_ARG;
+    }
+}
+
+bool echo_display_backlight_on(echo_display_id_t id)
+{
+    switch (id) {
+    case ECHO_DISPLAY_MAIN:
+        return echo_display_dsi_backlight_on();
+    case ECHO_DISPLAY_AUX:
+        return echo_display_spi_backlight_on();
+    default:
+        return true;
+    }
+}
+
 esp_err_t echo_display_clear(echo_display_id_t id, uint16_t rgb565)
 {
     switch (id) {

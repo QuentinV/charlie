@@ -4257,6 +4257,15 @@ CONFIG_ECHO_OTA_REBOOT_DELAY_MS=1000
 # end of echo_ota (over-the-air updates)
 
 #
+# echo_power
+#
+CONFIG_ECHO_POWER_ENABLED=y
+CONFIG_ECHO_POWER_MAIN_IDLE_MS=1800000
+CONFIG_ECHO_POWER_AUX_ENABLED=y
+CONFIG_ECHO_POWER_AUX_IDLE_MS=1800000
+# end of echo_power
+
+#
 # echo_provision (setup portal)
 #
 CONFIG_ECHO_PROVISION_ENABLED=y

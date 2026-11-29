@@ -1,0 +1,44 @@
+menu "echo_power"
+
+    config ECHO_POWER_ENABLED
+        bool "Panel idle-sleep policy"
+        default y
+        help
+            Sleeps the panels when they are not needed. The 10.1" main panel wakes
+            on a wake word, a touch or an air gesture and turns off after
+            ECHO_POWER_MAIN_IDLE_MS without one; the 3.5" aux panel stays dark
+            unless the active UI template (bundle) targets it, and follows the
+            same idle rule. Off leaves both backlights exactly as echo_display
+            left them.
+
+    config ECHO_POWER_MAIN_IDLE_MS
+        int "10.1\" main panel idle sleep (ms, 0 = never sleep)"
+        depends on ECHO_POWER_ENABLED
+        range 0 3600000
+        default 1800000
+        help
+            How long the main panel stays lit after the last recorded user
+            action (wake word, touch, or any air gesture). 1800000 = 30 minutes.
+            Any action before the deadline wakes the panel and restarts the
+            window. 0 keeps the main panel lit permanently.
+
+    config ECHO_POWER_AUX_ENABLED
+        bool "Manage the 3.5\" aux panel backlight"
+        depends on ECHO_POWER_ENABLED
+        default y
+        help
+            When on, the 3.5" panel's backlight is driven by this policy and only
+            comes up when a bundle page targets it. When off, the backlight is
+            left as echo_display set it (lit on a board whose BL GPIO is wired).
+
+    config ECHO_POWER_AUX_IDLE_MS
+        int "3.5\" aux panel idle sleep (ms, 0 = template-gated only)"
+        depends on ECHO_POWER_ENABLED && ECHO_POWER_AUX_ENABLED
+        range 0 3600000
+        default 1800000
+        help
+            Idle window for the aux panel once a template has lit it; matches the
+            main panel by default (30 minutes). 0 keeps it lit for as long as the
+            template targets it, with no idle timeout.
+
+endmenu

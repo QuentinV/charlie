@@ -42,6 +42,7 @@
 #include "echo_events.h"
 #include "echo_ha.h"
 #include "echo_ota.h"
+#include "echo_power.h"
 #include "echo_provision.h"
 #include "echo_screen.h"
 #include "echo_sensors.h"
@@ -252,6 +253,16 @@ extern "C" void app_main(void)
         }
     }
     ESP_LOGI(TAG, "touch: %s", echo_display_touch_ready() ? "up" : "down");
+
+    /* 3b2. Panel power policy. It owns both backlights: the 10.1" panel sleeps
+     *      after a period with no recorded user action (wake word, touch, air
+     *      gesture) and the 3.5" panel only lights up when the UI template
+     *      targets it (echo_screen feeds that hint once a bundle is loaded).
+     *      Needs the panels, so it runs here, before LVGL and the renderer. */
+    err = echo_power_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "screen power policy idle: %s", esp_err_to_name(err));
+    }
 
     /* 3c. LVGL sits on top of the panels. It needs at least one ready panel;
      *     without one it reports the failure and the rest of the system keeps
