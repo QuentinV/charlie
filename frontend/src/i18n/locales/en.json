@@ -61,6 +61,7 @@
     "nav.skills": "Skills",
     "nav.shopping": "Shopping",
     "nav.recipes": "Recipes",
+    "nav.timers": "Timers",
     "nav.vision": "Scan",
     "nav.homeAssistant": "Home Assistant",
 
@@ -639,5 +640,27 @@
     "recipes.addToShopping": "Add to shopping",
     "recipes.shoppingAdded": "Added to the shopping list.",
     "recipes.actionFailed": "Could not add the ingredients.",
-    "recipes.source": "Open the source"
+    "recipes.source": "Open the source",
+
+    "timers.count_one": "{{count}} timer running",
+    "timers.count_other": "{{count}} timers running",
+    "timers.none": "No timer running.",
+    "timers.amount": "Duration",
+    "timers.tooLong": "24 hours maximum.",
+    "timers.unit.min": "min",
+    "timers.unit.sec": "s",
+    "timers.unitAria": "Duration unit",
+    "timers.label": "What for?",
+    "timers.labelPlaceholder": "pasta, oven… (optional)",
+    "timers.start": "Start",
+    "timers.minutesShort": "{{count}} min",
+    "timers.created": "{{duration}} timer started. Charlie will announce it out loud.",
+    "timers.cancel": "Cancel the timer",
+    "timers.ringing": "Time's up!",
+    "timers.endsAt": "Ends at {{time}}",
+    "timers.by": "Asked by {{user}}",
+    "timers.askByVoice": "Say “Charlie, set a 10 minute timer”",
+    "timers.loadFailed": "Unable to load the timers.",
+    "timers.createFailed": "Unable to start this timer.",
+    "timers.cancelFailed": "Unable to cancel this timer."
 }

@@ -110,6 +110,61 @@ intents:
             - number
             - timeUnit
 
+    # --- Timers (a live reminder: answered at once, spoken when it rings) ---
+    # "mets un minuteur de 10 minutes", "rappelle-moi dans 5 minutes pour les
+    # pâtes". `wait` above stays the blocking delay of automation action nodes.
+    setTimer:
+        starts:
+            - mets un minuteur
+            - met un minuteur
+            - mets le minuteur
+            - mets moi un minuteur
+            - mes un minuteur
+            - lance un minuteur
+            - cree un minuteur
+            - creer un minuteur
+            - minuteur de
+            - minuteur dans
+            - rappelle moi dans
+            - previens moi dans
+            - previent moi dans
+            - compte
+        slots:
+            - number
+            - timeUnit
+            - text
+
+    # "annule le minuteur des pâtes", "arrête le minuteur"
+    cancelTimer:
+        starts:
+            - annule le minuteur
+            - annule mon minuteur
+            - annule les minuteurs
+            - annule mes minuteurs
+            - arrete le minuteur
+            - arrete mon minuteur
+            - arrete les minuteurs
+            - supprime le minuteur
+            - supprime mon minuteur
+            - efface le minuteur
+            - stop le minuteur
+        slots:
+            - text
+
+    # "quels minuteurs", "il reste combien de temps"
+    askTimers:
+        starts:
+            - quels minuteurs
+            - quelles minuteurs
+            - liste mes minuteurs
+            - liste les minuteurs
+            - mes minuteurs
+            - temps restant
+            - il reste combien de temps
+            - combien de temps il reste
+            - ou en est mon minuteur
+            - ou en sont mes minuteurs
+
     askTime:
         starts:
             - quelle heure

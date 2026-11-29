@@ -324,6 +324,63 @@ describe('findIntent', () => {
         });
     });
 
+    test('set timer', async () => {
+        expect(await findIntent('rappelle moi dans 5 minutes')).toStrictEqual({
+            name: 'setTimer',
+            freeText: '5 minutes',
+            slots: {
+                number: '5',
+                timeUnit: 'min',
+            },
+        });
+
+        expect(
+            await findIntent('mets un minuteur de 10 minutes pour les pâtes')
+        ).toStrictEqual({
+            name: 'setTimer',
+            freeText: 'de 10 minutes pour les pâtes',
+            slots: {
+                number: '10',
+                timeUnit: 'min',
+                // "pour" is a filling word (`synFillingWords`), like "par": the
+                // slot holds the subject only, so it agrees with the cancel
+                // phrasing right below.
+                text: 'pates',
+            },
+        });
+
+        expect(await findIntent('minuteur de 20 minutes')).toStrictEqual({
+            name: 'setTimer',
+            freeText: '20 minutes',
+            slots: {
+                number: '20',
+                timeUnit: 'min',
+            },
+        });
+    });
+
+    test('ask and cancel timers', async () => {
+        expect(await findIntent('quels minuteurs')).toStrictEqual({
+            name: 'askTimers',
+        });
+
+        expect(await findIntent('annule le minuteur des pâtes')).toStrictEqual({
+            name: 'cancelTimer',
+            freeText: 'des pâtes',
+            slots: {
+                text: 'pates',
+            },
+        });
+
+        // The leftover word is the timer itself ("annule le minuteur"): the
+        // whole utterance is a trigger, so no label is set at all and the live
+        // timer is the one cancelled. `timerLabel` guards the same case when a
+        // label does come out of a shorter trigger.
+        expect(await findIntent('arrête le minuteur')).toStrictEqual({
+            name: 'cancelTimer',
+        });
+    });
+
     test('lead-ins, politeness and separators', async () => {
         expect(await findIntent('Charlie, allume la lumière')).toStrictEqual({
             name: 'turnOnDevice',

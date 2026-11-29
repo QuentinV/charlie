@@ -57,7 +57,19 @@
     "thanks": {
         "response": "Avec plaisir."
     },
-    "timer": {},
+    "timer": {
+        "set": "C'est noté, je te préviens dans %{duration}.",
+        "setLabel": "C'est noté, je te préviens dans %{duration} pour %{label}.",
+        "list": "Il te reste %{items}.",
+        "none": "Tu n'as aucun minuteur en cours.",
+        "cancelled": "C'est annulé.",
+        "cancelledLabel": "C'est annulé, ton minuteur pour %{label} est supprimé.",
+        "cancelledWhich": "Tu as %{count} minuteurs : %{items}. Dis-moi lequel annuler.",
+        "cancelledNone": "Je n'ai pas trouvé ce minuteur.",
+        "fired": "Ding ! Ton minuteur de %{duration} est terminé.",
+        "firedLabel": "Ding ! Ton minuteur pour %{label} est terminé.",
+        "tooLong": "Un minuteur ne peut pas dépasser %{duration}."
+    },
     "vision": {
         "none": "Je n'ai encore rien scanné. Utilise l'onglet Scan pour photographier un document.",
         "pending": "Je suis en train de lire ce document, redemande-moi dans un instant.",

@@ -13,6 +13,7 @@ import shopping from './impl/shopping';
 import recipes from './impl/recipes';
 import vision from './impl/vision';
 import cameras from './impl/cameras';
+import timers from './impl/timers';
 
 let CACHE_SCHEMAS: ToolsSchema | null = null;
 let CACHE_TOOLS_EXEC: ToolsExecutors | null = null;
@@ -52,6 +53,7 @@ export async function toolsSchemas(): Promise<ToolsSchema> {
             ...recipes,
             ...vision,
             ...cameras,
+            ...timers,
             ...(await devices()),
             ...(await getProvidersTools()),
         };

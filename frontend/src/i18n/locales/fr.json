@@ -61,6 +61,7 @@
     "nav.skills": "Compétences",
     "nav.shopping": "Courses",
     "nav.recipes": "Recettes",
+    "nav.timers": "Minuteurs",
     "nav.vision": "Scan",
     "nav.homeAssistant": "Assistant domotique",
 
@@ -639,5 +640,27 @@
     "recipes.addToShopping": "Ajouter aux courses",
     "recipes.shoppingAdded": "C'est ajouté à la liste de courses.",
     "recipes.actionFailed": "L'ajout à la liste a échoué.",
-    "recipes.source": "Voir la source"
+    "recipes.source": "Voir la source",
+
+    "timers.count_one": "{{count}} minuteur en cours",
+    "timers.count_other": "{{count}} minuteurs en cours",
+    "timers.none": "Aucun minuteur en cours.",
+    "timers.amount": "Durée",
+    "timers.tooLong": "24 heures maximum.",
+    "timers.unit.min": "min",
+    "timers.unit.sec": "s",
+    "timers.unitAria": "Unité de durée",
+    "timers.label": "Pour quoi ?",
+    "timers.labelPlaceholder": "pâtes, four… (facultatif)",
+    "timers.start": "Lancer",
+    "timers.minutesShort": "{{count}} min",
+    "timers.created": "Minuteur de {{duration}} lancé. Charlie annoncera l'heure à voix haute.",
+    "timers.cancel": "Annuler le minuteur",
+    "timers.ringing": "C'est l'heure !",
+    "timers.endsAt": "Finit à {{time}}",
+    "timers.by": "Demandé par {{user}}",
+    "timers.askByVoice": "Dis « Charlie, mets un minuteur de 10 minutes »",
+    "timers.loadFailed": "Impossible de charger les minuteurs.",
+    "timers.createFailed": "Impossible de lancer ce minuteur.",
+    "timers.cancelFailed": "Impossible d'annuler ce minuteur."
 }

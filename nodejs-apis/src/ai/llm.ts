@@ -221,7 +221,7 @@ setInterval(() => {
 // ===== Tool execution =====
 async function execTool(
     { function: { name, arguments: args } }: LlmChatCompletionsChoicesTool,
-    ctx?: { user?: string; sessionId?: string }
+    ctx?: { user?: string; sessionId?: string; echoIp?: string }
 ): Promise<string> {
     try {
         const params = JSON.parse(args);
@@ -440,6 +440,8 @@ export interface ChatOptions {
     user?: string;
     /** Rendered memory block injected into the system prompt. */
     memory?: string;
+    /** Echo the request came from: a tool that speaks later (a timer) uses it. */
+    echoIp?: string;
 }
 
 export async function chat(
@@ -509,6 +511,7 @@ export async function chat(
                             result: await execTool(t, {
                                 user: options?.user,
                                 sessionId,
+                                echoIp: options?.echoIp,
                             }),
                         })
                     )

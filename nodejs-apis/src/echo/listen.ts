@@ -265,6 +265,7 @@ export function setupEchoListen() {
                                 sessionId: decision.sessionId,
                                 user,
                                 audio: pcm,
+                                echoIp: ip,
                             });
                             log(
                                 `result = ${a.result} (conversation = ${a.conversation})`

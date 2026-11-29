@@ -30,6 +30,7 @@ import { AiPage } from './pages/AiPage';
 import { ShoppingPage } from './pages/Shopping';
 import { RecipesPage } from './pages/Recipes';
 import { VisionPage } from './pages/Vision';
+import { TimersPage } from './pages/Timers';
 import { DashboardPage } from './pages/Dashboard';
 import { useUnit } from 'effector-react';
 import { ActivitiesPage } from './pages/Activities';
@@ -234,6 +235,7 @@ function AppLayout({ showAiAsk }) {
                         <Route path="/memory" element={<MemoryPage />} />
                         <Route path="/shopping" element={<ShoppingPage />} />
                         <Route path="/recipes" element={<RecipesPage />} />
+                        <Route path="/timers" element={<TimersPage />} />
                         <Route path="/vision" element={<VisionPage />} />
                         <Route path="/echos" element={<EchoPage />} />
                         <Route path="/dashboard" element={<DashboardPage />} />

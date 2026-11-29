@@ -122,6 +122,7 @@ export interface ToolExecutionContext {
     user?: string;
     sessionId?: string;
     memory?: ConversationMemory;
+    echoIp?: string;
 }
 
 export interface ToolExecutor<P> {
@@ -762,5 +763,28 @@ export interface VisionEvent {
     dwellMs?: number;
     keyframeUrl?: string;
     vlm?: { tier: 'fast' | 'heavy'; text: string };
+}
+
+// --- Timers
+
+/**
+ * A live timer (see `skills/timers/`). No `_id`: timers are **in memory only**
+ * and a restart forgets them — the activity log is the durable trace.
+ */
+export interface Timer {
+    id: string;
+    /** Free label ("pâtes"); absent when the user did not name it. */
+    label?: string;
+    /** Total delay asked for, in ms. */
+    durationMs: number;
+    createdAt: number;
+    /** Epoch ms when it rings. */
+    expiresAt: number;
+    /** Computed on read (`expiresAt - now`), never stored. */
+    remainingMs: number;
+    /** Recognized speaker who set it, if any. */
+    user?: string;
+    /** Echo that asked for it, so the announcement lands there first. */
+    echoIp?: string;
 }
 

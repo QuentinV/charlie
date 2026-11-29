@@ -98,6 +98,11 @@ export interface AskOptions {
     user?: string;
     /** Raw PCM16 (16kHz, mono) audio of the current utterance, if available. */
     audio?: Buffer;
+    /**
+     * Ip of the echo device the utterance came from, when there is one. Carried
+     * so a tool that speaks later (a timer) announces on that echo first.
+     */
+    echoIp?: string;
 }
 
 /**
@@ -235,9 +240,15 @@ export async function ask(
                 user: options?.user,
                 sessionId,
                 memory: memory.conversationMemory(sessionId),
+                echoIp: options?.echoIp,
             };
             const response = await actions[resolved.name].exec(
-                { ...resolved, user: options?.user, sessionId },
+                {
+                    ...resolved,
+                    user: options?.user,
+                    sessionId,
+                    echoIp: options?.echoIp,
+                },
                 ctx
             );
 
@@ -284,6 +295,7 @@ export async function ask(
             return await chat(sessionId ?? uuid(), text, undefined, {
                 user: options?.user,
                 memory: memory.renderMemory(view),
+                echoIp: options?.echoIp,
             });
         } catch (e) {
             throw e;

@@ -11,6 +11,7 @@ const synFillingWords = [
     'de',
     'dans',
     'par',
+    'pour',
     'à',
     'en',
 ];

@@ -27,6 +27,7 @@ import LogoutIcon from '@mui/icons-material/Logout';
 import ShoppingCartIcon from '@mui/icons-material/ShoppingCart';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import DocumentScannerIcon from '@mui/icons-material/DocumentScanner';
+import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useUnit } from 'effector-react';
 import { useTranslation } from 'react-i18next';
@@ -125,6 +126,13 @@ export const Menu = () => {
         labelKey: 'nav.recipes',
         route: '/recipes',
         icon: <MenuBookIcon fontSize="small" />,
+    });
+
+    // Minuteurs: always available too (no setting at all).
+    navItems.push({
+        labelKey: 'nav.timers',
+        route: '/timers',
+        icon: <TimerOutlinedIcon fontSize="small" />,
     });
 
     useSetting('vision.enabled', true) &&

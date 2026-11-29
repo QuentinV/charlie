@@ -14,6 +14,7 @@ import MusicNoteIcon from '@mui/icons-material/MusicNote';
 import ShoppingCartIcon from '@mui/icons-material/ShoppingCart';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import DocumentScannerIcon from '@mui/icons-material/DocumentScanner';
+import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useSetting } from '../../state/settingsHooks';
@@ -74,6 +75,13 @@ export const BottomNav = () => {
             labelKey: 'nav.recipes',
             route: '/recipes',
             icon: <MenuBookIcon />,
+        });
+        // Minuteurs has no feature flag either: a timer is a live thing, and
+        // the tab only ever shows what was asked for.
+        items.push({
+            labelKey: 'nav.timers',
+            route: '/timers',
+            icon: <TimerOutlinedIcon />,
         });
         return items;
     }, [musicsEnabled, shoppingEnabled, visionEnabled]);
