@@ -2,15 +2,15 @@
 #
 # Layout notes:
 #  * "nvs"    - Wi-Fi credentials, UI settings, server endpoints.
-#  * "factory"- single OTA-less app slot at the stock ESP-IDF app offset 0x10000.
-#              0x8F0000 = 8.94 MB, comfortable for LVGL + TFLite-Micro + esp-sr.
-#              Keep the app FIRST and at 0x10000: the bootloader default, esptool,
-#              ESP-IDF flash_args and PlatformIO's merged firmware.factory.bin all
-#              assume that offset. With the app anywhere else the merged image
-#              silently lands the app at 0x10000, so the factory slot reads 0xFF
-#              and the board boot-loops ("invalid magic byte" /
-#              "Factory app partition is not bootable"). Move to a two-OTA table
-#              before enabling OTA updates.
+#  * "otadata" - bootloader A/B selection state (which OTA slot boots next).
+#  * "ota_0" / "ota_1" - two OTA-capable app slots. ota_0 MUST stay at 0x10000:
+#              the bootloader default, esptool, ESP-IDF flash_args and PlatformIO's
+#              merged firmware.factory.bin all assume the app starts there. The
+#              first (serial) flash lands in ota_0; echo_ota/esp_https_ota then
+#              alternates between ota_0 and ota_1. 0x400000 = 4 MB per slot,
+#              comfortable for LVGL + TFLite-Micro + esp-sr. OTA rewrites only the
+#              app slot, never this table, so a layout change needs one serial/USB
+#              reflash (see docs/P0_INFRASTRUCTURE.md, "OTA").
 #  * "model"  - TFLite wake-word model, memory-mapped read-only by echo_wakeword.
 #              echo_wakeword/engines/tflite_engine.cpp looks this partition up by
 #              name and falls back to an embedded blob only if it is absent, so
@@ -19,8 +19,10 @@
 #              /storage by echo_storage_mount() (also looked up by name).
 #
 # Name,     Type, SubType,  Offset,    Size,      Flags
-nvs,        data, nvs,      0x9000,    0x6000,
+nvs,        data, nvs,      0x9000,    0x4000,
+otadata,    data, ota,      0xD000,    0x2000,
 phy_init,   data, phy,      0xF000,    0x1000,
-factory,    app,  factory,  0x10000,   0x8F0000,
-model,      data, 0x40,     0x900000,  0x100000,
-storage,    data, spiffs,   0xA00000,  0x600000,
+ota_0,      app,  ota_0,    0x10000,   0x400000,
+ota_1,      app,  ota_1,    0x410000,  0x400000,
+model,      data, 0x40,     0x810000,  0x100000,
+storage,    data, spiffs,   0x910000,  0x6F0000,

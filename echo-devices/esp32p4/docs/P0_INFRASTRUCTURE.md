@@ -98,14 +98,17 @@ Rules that follow from the table:
    log reports `online`/`pending`. Both calls return immediately.
 8. `echo_ha_start()` — Charlie server WebSocket client (retries in background;
    a missing server address is not an error).
-9. `echo_sensors_init()` — DHT22 + PAJ7620U2. Must come after step 3: the
-   gesture sensor shares the I2C port the DSI driver installed.
-10. `echo_wakeword_init()` (the engine is attached only when the `model`
+9. `echo_ota_init()` — subscribes to `ECHO_EVT_OTA_REQUESTED`; the download only
+   runs when the server sends `OTA` (see *Over-the-air updates*).
+10. `echo_sensors_init()` — DHT22 + PAJ7620U2. Must come after step 3: the
+    gesture sensor shares the I2C port the DSI driver installed.
+11. `echo_wakeword_init()` (the engine is attached only when the `model`
     partition exists) + `echo_audio_init()/start()` + `echo_voice_init()`. Audio
     also reuses the display's I2C port, so it comes after step 3. The voice loop
     is what feeds 16 kHz mono PCM to the wake word and, on a detection, uploads
     one utterance to Charlie and plays the reply.
-11. `ECHO_EVT_BOOT_READY` is posted on the bus.
+12. `ECHO_EVT_BOOT_READY` is posted on the bus, then `echo_ota_confirm_boot()`
+    confirms a firmware written by OTA so the bootloader does not roll it back.
 
 Every failure is posted as `ECHO_EVT_ERROR` with a component tag, so later
 services can react without checking return codes at boot.
@@ -122,6 +125,7 @@ services can react without checking return codes at boot.
 | `echo_wakeword` | Existing "Hey Charlie" policy layer and optional TFLite engine. |
 | `echo_wifi` | Hosted Wi-Fi station (`echo_wifi.{h,cpp}`): netif + `esp_wifi` on top of `esp_wifi_remote`/`esp_hosted`, reconnect timer, `ECHO_EVT_NET_STATUS` publisher. |
 | `echo_ha` | Charlie server client (`echo_ha.{h,cpp}`, `echo_ha_protocol.h`): WebSocket to `ws://<server>:9303/ws/echo`, JSON commands → events, utterance upload, `versions`/MAC handshake. |
+| `echo_ota` | Over-the-air update (`echo_ota.{h,cpp}`): handles `ECHO_EVT_OTA_REQUESTED` (posted by `echo_ha` on the server's `OTA` command), downloads the published binary from the Charlie HTTP API with `esp_https_ota()` and reboots. Gated by `ECHO_OTA_ENABLED`; requires the two-OTA partition table. |
 | `echo_audio` | Onboard audio path: `echo_audio.{h,cpp}` facade + capture/playback tasks, `echo_audio_codec.cpp` (I2S0 std full-duplex + ES8311 + NS4150B PA), `echo_audio_i2c_ctrl.cpp` (legacy-I²C codec control). |
 | `echo_voice` | Conversation loop (`echo_voice.{h,cpp}`): microphone → `echo_wakeword` → `echo_ha` upload, plus TTS playback and detection suppression on its own task. Publishes `ECHO_EVT_WAKE_WORD`. |
 
@@ -141,6 +145,7 @@ All cross-component traffic uses `ECHO_EVENT` on the default event loop:
 | `ECHO_EVT_HA_TTS_START` / `_TTS_END` | none / `echo_ha_tts_t` (`follow_up`) |
 | `ECHO_EVT_HA_TEXT` | `echo_ha_text_t` (`feedback`, `updateDisplays`) |
 | `ECHO_EVT_HA_WAKE_ACCURACY` | `echo_ha_accuracy_t` (per mille) |
+| `ECHO_EVT_OTA_REQUESTED` | none (server asked to update; `echo_ota` downloads and flashes) |
 | `ECHO_EVT_ERROR` | `echo_error_t` |
 
 Handlers run on the event-loop task and must not block.
@@ -151,19 +156,24 @@ Handlers run on the event-loop task and must not block.
 
 | Partition | Offset | Size | Purpose |
 | --- | --- | --- | --- |
-| `nvs` | `0x9000` | 24 KB | settings, future Wi-Fi credentials |
+| `nvs` | `0x9000` | 16 KB | settings, Wi-Fi credentials, server endpoints |
+| `otadata` | `0xD000` | 8 KB | bootloader A/B selection state |
 | `phy_init` | `0xF000` | 4 KB | reserved |
-| `factory` | `0x10000` | 8.94 MB | application (stock ESP-IDF app offset) |
-| `model` | `0x900000` | 1 MB | TFLite wake-word model, memory-mapped by the engine |
-| `storage` | `0xA00000` | 6 MB | SPIFFS, UTF-8 recipes and LVGL assets |
+| `ota_0` | `0x10000` | 4 MB | application, boot slot A (stock ESP-IDF app offset) |
+| `ota_1` | `0x410000` | 4 MB | application, boot slot B (written by OTA) |
+| `model` | `0x810000` | 1 MB | TFLite wake-word model, memory-mapped by the engine |
+| `storage` | `0x910000` | 6.94 MB | SPIFFS, UTF-8 recipes and LVGL assets |
 
 The app **must** start at `0x10000`. That offset is what the bootloader, esptool,
 ESP-IDF's `flasher_args.json` and PlatformIO's merged `firmware.factory.bin`
 assume for the app; with the app anywhere else the merged image writes it at
-`0x10000` anyway, the `factory` slot stays erased and the board boot-loops
-(`invalid magic byte`, `Factory app partition is not bootable`). `model` and
-`storage` are looked up by name (`esp_partition_find_first`, `echo_storage_mount`),
-so their offsets can move without touching code.
+`0x10000` anyway, the first app slot stays erased and the board boot-loops
+(`invalid magic byte`, `... app partition is not bootable`). `ota_0` therefore
+keeps that offset and `nvs`/`otadata`/`phy_init` all fit in `[0x9000, 0x10000)` —
+which is why `nvs` is 16 KB. `model` and `storage` are looked up by name
+(`esp_partition_find_first`, `echo_storage_mount`), so their offsets can move
+without touching code. OTA rewrites only the app slot and never this table, so a
+layout change always needs one serial/USB reflash (see *Over-the-air updates*).
 
 `echo_storage_*` treats recipe bytes as opaque UTF-8: it never transcodes, so
 strings reach the renderer exactly as authored. File writes go through a
@@ -416,9 +426,45 @@ hardware.
   `payload_len` and parsed with cJSON (IDF `json` component).
 * `setWakeUpWordAccuracy` is applied by `src/main.cpp` through
   `echo_wakeword_set_threshold()` — `echo_ha` never touches the audio path.
-* `OTA` is answered with a log line and `ECHO_EVT_ERROR` (`ESP_ERR_NOT_SUPPORTED`):
-  a server-driven update needs a rollback-capable partition layout and a hosted
-  image, which is the next phase.
+* `OTA` is forwarded as `ECHO_EVT_OTA_REQUESTED` (no payload) so the WebSocket
+  task never blocks on the multi-second flash; `echo_ota` owns the download, the
+  flash and the reboot (see *Over-the-air updates*).
+
+## Over-the-air updates (`echo_ota`)
+
+The device never polls for firmware: `echo_ha` forwards the server's `OTA`
+command as `ECHO_EVT_OTA_REQUESTED`, and `echo_ota` downloads the binary
+published for this device type and flashes it with `esp_https_ota()`.
+
+| Piece | Value |
+| --- | --- |
+| URL | `http://<charlie server>:9300/api/echo/echo-cook/latest/firmware.bin` |
+| Server host | read from `echo_ha` (the same address the WebSocket uses) |
+| HTTP port | `CONFIG_ECHO_OTA_HTTP_PORT` (default `9300`, the REST API — **not** the WebSocket's 9303) |
+| Device type | `ECHO_HA_DEVICE_TYPE` (`echo-cook`), single-sourced with the `versions` handshake |
+| Worker | one task (`CONFIG_ECHO_OTA_TASK_STACK`, default 8 KB) because `esp_https_ota()` blocks |
+| Reboot | `esp_restart()` after `CONFIG_ECHO_OTA_REBOOT_DELAY_MS` on success |
+
+The server publishes the binary in `echo-devices/firmware.json`
+(`devices["echo-cook"].path` → `esp32p4/.pio/build/esp32-p4-evboard/firmware.bin`,
+the **app-only** image, never the merged one) and serves it from
+`GET /api/echo/:type/latest/firmware.bin`. `src/echo/ota.ts` compares the version
+the device reports (`versions.device`) with the manifest `version` and sends `OTA`
+when the device is behind, so `version.txt` is what makes an update visible to the
+server: bump it and the manifest entry together.
+
+Plain HTTP is used (the server has no TLS), so `CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y`
+is required. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` plus `echo_ota_confirm_boot()`
+at the end of `app_main()` mean a freshly flashed image boots in the *pending
+verify* state and is rolled back to the previous slot if it never reaches the end
+of boot. The server also counts attempts per reported version and stops retrying a
+device that keeps coming back on the old one (`src/echo/ota.ts`), so the two guards
+together prevent a reboot loop.
+
+> **A layout change needs a serial reflash.** OTA writes only the app slot; it never
+> rewrites the partition table. A device still flashed with the old single-`factory`
+> table must be reflashed once over USB (`pio run -t erase` then `pio run -t upload`)
+> before it can update over the air.
 
 ## Deliberately not in P0
 
@@ -505,11 +551,11 @@ hardware.
 
 ### Flashing the app
 
-The app lives in the `factory` slot at `0x10000`, so the stock commands work:
+The app lives in the `ota_0` slot at `0x10000`, so the stock commands work:
 
 ```powershell
 pio run -t erase      # only after a partition-table change, or to wipe NVS/SPIFFS
-pio run -t upload     # bootloader@0x2000, table@0x8000, app@0x10000
+pio run -t upload     # bootloader@0x2000, table@0x8000, app@0x10000 (ota_0)
 pio device monitor
 ```
 
@@ -525,12 +571,14 @@ python -m esptool --chip esp32p4 -p COM5 -b 460800 --before default-reset --afte
 `firmware.factory.bin` (bootloader + table + app merged at `0x0`) is valid and can
 be written with `write-flash 0x0 firmware.factory.bin` — **but only if it was built
 after the partition table was last changed**. A merged image built against an older
-table carries the app at the old offset, so flashing it leaves `factory@0x10000`
+table carries the app at the old offset, so flashing it leaves `ota_0@0x10000`
 erased and the board loops on `invalid magic byte`. When in doubt, run
 `pio run -t clean` (or delete `.pio\build\esp32-p4-evboard`) and rebuild before
 using the merged image. The `model` and `storage` partitions are not part of the
-merged image: flash `hey_charlie.tflite` at `0x900000` and a SPIFFS image at
-`0xA00000` separately when you have them.
+merged image: flash `hey_charlie.tflite` at `0x810000` and a SPIFFS image at
+`0x910000` separately when you have them. Once the two-OTA table is on the device,
+later firmware goes out over the air (see *Over-the-air updates*) — no serial
+reflash needed until the table itself changes again.
 
 ## Toolchain: PlatformIO Core, pioarduino and SCons
 
@@ -724,10 +772,13 @@ and both are trimmed here.
 
 `pio run -e esp32-p4-evboard` builds, links, and produces
 `firmware.factory.bin`. The generated partition table decoded from the build
-matches `partitions.csv` (`nvs@0x9000:24K`, `phy_init@0xF000:4K`,
-`factory@0x10000:9152K`, `model@0x900000:1024K`, `storage@0xA00000:6144K`), and
-`flash_args` writes the app at `0x10000` — the same offset the merged image uses,
-so the factory slot is bootable from every flashing route.
+matches `partitions.csv` (`nvs@0x9000:16K`, `otadata@0xD000:8K`,
+`phy_init@0xF000:4K`, `ota_0@0x10000:4M`, `ota_1@0x410000:4M`,
+`model@0x810000:1M`, `storage@0x910000:7104K`), and `flash_args` writes the app
+at `0x10000` — the same offset the merged image uses (`ota_0`), so the first slot
+is bootable from every flashing route. The merged image also carries the blank
+`otadata` at `0xD000` (`ota_data_initial.bin`), so a fresh flash comes up on
+`ota_0` with rollback armed.
 
 Latest full build (LVGL UI + TFLite-Micro engine + hosted Wi-Fi + sensors):
 static RAM 31.8 % (162 836 / 512 000 bytes), flash 6.9 % of the 16 MB device

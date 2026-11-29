@@ -41,6 +41,7 @@
 #include "echo_display.h"
 #include "echo_events.h"
 #include "echo_ha.h"
+#include "echo_ota.h"
 #include "echo_provision.h"
 #include "echo_screen.h"
 #include "echo_sensors.h"
@@ -333,6 +334,17 @@ extern "C" void app_main(void)
     }
 #endif
 
+    /* 3d2. OTA. echo_ha forwards the server's "OTA" command as an event and
+     *      echo_ota downloads the published binary and reboots into it. Inert
+     *      without the two-OTA partition table; nothing happens until the
+     *      server asks for an update. */
+#if CONFIG_ECHO_OTA_ENABLED
+    err = echo_ota_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "OTA handler idle: %s", esp_err_to_name(err));
+    }
+#endif
+
     /* 3e. Sensors. The gesture sensor talks on the I2C bus the DSI driver
      *     installed in step 3, so this must stay after echo_display_init().
      *     Each probe runs in its own task; a missing sensor only logs. */
@@ -426,6 +438,11 @@ extern "C" void app_main(void)
 
     /* 4. Tell the rest of the system we are alive. */
     ESP_ERROR_CHECK(echo_event_bus_post_simple(ECHO_EVT_BOOT_READY));
+
+    /* 4b. A firmware written by echo_ota boots in the "pending verify" state:
+     *     confirm it now that the boot completed, otherwise the bootloader would
+     *     roll it back on the next reset. No-op without rollback support. */
+    echo_ota_confirm_boot();
 
     ESP_LOGI(TAG, "boot complete: free heap %u, PSRAM free %u",
              (unsigned)esp_get_free_heap_size(),

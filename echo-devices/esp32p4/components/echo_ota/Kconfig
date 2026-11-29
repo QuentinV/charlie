@@ -1,0 +1,52 @@
+menu "echo_ota (over-the-air updates)"
+
+    config ECHO_OTA_ENABLED
+        bool "Accept OTA update requests from the Charlie server"
+        default y
+        help
+            Subscribes to ECHO_EVT_OTA_REQUESTED, which echo_ha posts when the
+            server sends the "OTA" command. The update downloads the firmware
+            published for this device type over HTTP (the REST API on
+            ECHO_OTA_HTTP_PORT) and reboots into it. Requires the two-OTA
+            partition table (ota_0 / ota_1 + otadata) and the app version
+            reported by esp_app_desc (see version.txt).
+
+    config ECHO_OTA_HTTP_PORT
+        int "Charlie server HTTP port (firmware download)"
+        range 1 65535
+        default 9300
+        depends on ECHO_OTA_ENABLED
+        help
+            The REST API that serves /api/echo/<type>/latest/firmware.bin. This is
+            NOT the WebSocket port (9303): echo_ha uses that one for commands.
+
+    config ECHO_OTA_TASK_STACK
+        int "OTA task stack size (bytes)"
+        range 4096 32768
+        default 8192
+        depends on ECHO_OTA_ENABLED
+        help
+            esp_https_ota() plus the HTTP client need a deep stack; keep it at
+            8 KB or more.
+
+    config ECHO_OTA_TASK_PRIO
+        int "OTA task priority"
+        range 1 20
+        default 5
+        depends on ECHO_OTA_ENABLED
+
+    config ECHO_OTA_HTTP_TIMEOUT_MS
+        int "HTTP connect/read timeout (ms)"
+        range 1000 60000
+        default 10000
+        depends on ECHO_OTA_ENABLED
+
+    config ECHO_OTA_REBOOT_DELAY_MS
+        int "Delay before rebooting after a successful update (ms)"
+        range 0 10000
+        default 1000
+        depends on ECHO_OTA_ENABLED
+        help
+            Lets the log line reach the UART before the reset cuts it.
+
+endmenu

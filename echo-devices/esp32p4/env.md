@@ -68,6 +68,7 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_WIFI_AP_IP` | Setup AP IPv4 address (portal URL) | `"192.168.4.1"` | — |
 | `CONFIG_ECHO_PROVISION_ENABLED` | Setup portal (`echo_provision`) on the configuration AP | `y` | `echo_provision_init()` no-ops; the setup AP has no HTTP form |
 | `CONFIG_ECHO_HA_ENABLED` | Charlie server WebSocket client | `y` | `echo_ha_start()` not called |
+| `CONFIG_ECHO_OTA_ENABLED` | OTA updates (`echo_ota`, needs the two-OTA table) | `y` | `echo_ota_init()` not called; the server's `OTA` command is ignored (no download/flash) |
 | `CONFIG_ECHO_SENSORS_DHT22_ENABLED` | DHT22 temperature/humidity | `y` | no `ECHO_EVT_TEMPERATURE`, GPIO5 unused |
 | `CONFIG_ECHO_SENSORS_PAJ7620_ENABLED` | PAJ7620U2 air gestures | `y` | no `ECHO_EVT_AIR_GESTURE`, no extra I2C traffic |
 | `CONFIG_ECHO_SENSORS_PAJ7620_INT_GPIO` | PAJ7620U2 INT pin: interrupts that drive the reads | `4` (project) / `-1` (Kconfig) | `-1` falls back to the 30 ms poll loop (gated by that line, or unconditional); with a pin the interrupt drives the reads and the boot log says which mode is active |

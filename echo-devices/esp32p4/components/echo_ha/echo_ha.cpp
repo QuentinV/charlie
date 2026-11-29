@@ -343,11 +343,11 @@ void handle_command(const char *json, size_t len)
     } else if (strcmp(name, ECHO_HA_CMD_GET_VERSIONS) == 0) {
         echo_ha_send_versions();
     } else if (strcmp(name, ECHO_HA_CMD_OTA) == 0) {
-        /* OTA needs a server-hosted image and rollback-capable app partitions;
-         * deferred to the next phase (docs/P0_INFRASTRUCTURE.md). Report it
-         * instead of rebooting into a half-supported flow. */
-        ESP_LOGW(TAG, "OTA requested but not implemented in this firmware");
-        post_error(ESP_ERR_NOT_SUPPORTED, "echo_ha");
+        /* The download/flash itself lives in echo_ota, which owns the HTTP client
+         * and the OTA partitions. Forward the request on the event bus so this
+         * WebSocket task never blocks on a multi-second flash. */
+        ESP_LOGI(TAG, "OTA requested, handing over to echo_ota");
+        echo_event_bus_post_simple(ECHO_EVT_OTA_REQUESTED);
     } else {
         ESP_LOGW(TAG, "unknown command \"%s\"", name);
     }

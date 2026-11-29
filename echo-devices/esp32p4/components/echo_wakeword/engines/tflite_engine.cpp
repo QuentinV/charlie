@@ -221,8 +221,8 @@ static bool push_feature_frame(const int16_t *window, size_t samples)
 static esp_err_t locate_model(void)
 {
     /* 1. Flash partition. The project's partitions.csv declares a data partition named
-     *    "model" at 0x900000 (see engines/README.md for the CSV row); looked up by name,
-     *    so the offset is free to change. Falls through to the embedded blob if absent. */
+     *    "model" (data subtype 0x40); it is looked up by name, so its offset is free to
+     *    change. Falls through to the embedded blob if absent. */
     s_ww.partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
                                               WW_MODEL_PARTITION);
     if (s_ww.partition != NULL) {

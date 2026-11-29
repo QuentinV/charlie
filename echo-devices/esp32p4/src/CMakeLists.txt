@@ -8,6 +8,8 @@
 #  * echo_core / echo_display / echo_wifi / echo_ha / echo_sensors are the
 #    Echo-Cook infrastructure components; the app only talks to them (event bus,
 #    storage, panel bring-up, network, sensors), never to raw drivers or sockets.
+#  * echo_ota drives the over-the-air update triggered by the server's OTA
+#    command (forwarded by echo_ha over the event bus).
 
 FILE(GLOB_RECURSE app_sources
      ${CMAKE_SOURCE_DIR}/src/*.c
@@ -23,4 +25,4 @@ idf_component_register(SRCS ${app_sources}
                                 echo_wakeword echo_core echo_display echo_ui
                                 echo_screen echo_wifi echo_ha echo_sensors
                                 echo_audio echo_voice echo_status
-                                echo_debug echo_provision)
+                                echo_debug echo_provision echo_ota)

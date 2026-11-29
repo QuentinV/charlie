@@ -7,9 +7,21 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 
 # --- Echo-Cook P0 infrastructure ---------------------------------------------
-# Custom table: nvs + model (TFLite wake word) + storage (SPIFFS, UTF-8 recipes).
+# Custom table: nvs + otadata + two OTA app slots + model (TFLite wake word) +
+# storage (SPIFFS, UTF-8 recipes).
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# --- OTA (echo_ota) ------------------------------------------------------------
+# The two-OTA table above (ota_0 / ota_1 + otadata) gives the device a slot to
+# write a downloaded image into; echo_ota drives esp_https_ota() and reboots.
+# The Charlie server serves the binary over plain HTTP on port 9300 (the REST
+# API, not the WebSocket on 9303), so HTTP must be allowed for OTA. Rollback lets
+# the bootloader revert to the previous slot when a freshly flashed image never
+# calls esp_ota_mark_app_valid_cancel_rollback(); echo_ota_confirm_boot() does it
+# at the end of app_main(), so a broken image is reverted on the next reset.
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Display bring-up (DSI panel + SPI ILI9488 + SPIFFS + NVS) runs from app_main().
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

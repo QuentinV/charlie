@@ -43,6 +43,8 @@ typedef enum {
     ECHO_EVT_UI_ACTION,        /*!< A widget action fired. payload: echo_ui_action_evt_t.      */
     /* Provisioning — appended so existing ids keep their values. */
     ECHO_EVT_WIFI_CONFIG_MODE, /*!< Setup AP up/down. payload: echo_wifi_config_t.            */
+    /* OTA — appended so existing ids keep their values. */
+    ECHO_EVT_OTA_REQUESTED,    /*!< Server asked to update. echo_ota owns the flash. No data. */
     ECHO_EVT_MAX
 } echo_event_id_t;
 

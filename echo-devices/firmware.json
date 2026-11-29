@@ -1,5 +1,5 @@
 {
-    "generatedAt": "2026-10-27T00:00:00.000Z",
+    "generatedAt": "2026-11-29T00:00:00.000Z",
     "devices": {
         "echo-zero": {
             "version": "1.0.1",
@@ -20,6 +20,11 @@
             "version": "1.0.1",
             "lib": "1.2.1",
             "path": "esp32s3/.pio/build/echo-dashboard-weather/firmware.bin"
+        },
+        "echo-cook": {
+            "version": "1.0.0",
+            "lib": "0.1.0",
+            "path": "esp32p4/.pio/build/esp32-p4-evboard/firmware.bin"
         }
     }
 }
