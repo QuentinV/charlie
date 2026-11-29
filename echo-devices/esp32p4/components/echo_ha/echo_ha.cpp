@@ -23,6 +23,7 @@
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_wifi.h"
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
@@ -41,9 +42,13 @@ constexpr const char *kNvsNamespace = "echo_ha";
 constexpr const char *kNvsKeyServerIp = "serverIp";
 constexpr const char *kNvsKeyAccuracy = "wordAcc";
 
-/** WebSocket task parameters. The JSON work is shallow, 4 KB of stack is plenty. */
+/** WebSocket task parameters. The JSON work is shallow, 4 KB of stack is plenty.
+ *  Priority is above the audio tasks (capture 6, playback 5): the capture task
+ *  streams the utterance into esp_websocket_client_send_bin(), so the WebSocket
+ *  task must always be able to preempt it and service the transport (RX, pings)
+ *  or the link drops mid-upload. */
 constexpr int kTaskStack = 4608;
-constexpr int kTaskPrio = 5;
+constexpr int kTaskPrio = 7;
 constexpr int kBufferSize = 2048;
 constexpr int kReconnectTimeoutMs = 5000;
 constexpr int kNetworkTimeoutMs = 5000;
@@ -63,6 +68,7 @@ echo_ha_callbacks_t           s_callbacks = {};
 esp_timer_handle_t            s_tts_timer = nullptr;
 volatile bool                 s_tts_active = false;
 volatile bool                 s_follow_up = false;
+uint32_t                      s_follow_up_timeout_ms = 0;
 char                          s_rx_text[kMaxTextMessage];
 size_t                        s_rx_used = 0;
 
@@ -116,10 +122,27 @@ esp_err_t nvs_load(const char *key, char *buf, size_t size)
 void load_mac(void)
 {
     uint8_t mac[6] = {};
-    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
-        ESP_LOGW(TAG, "esp_read_mac failed, reporting a zero MAC");
+
+    /* The ESP32-P4 has no radio, so its own eFuse carries no WiFi STA MAC and
+     * esp_read_mac(ESP_MAC_WIFI_STA) returns zeros. The station MAC lives on the
+     * C6 and is only reachable through esp_wifi (remote -> hosted) once the
+     * interface exists, so try that first and keep esp_read_mac as the fallback
+     * (a board with a radio, or very early in boot). */
+    bool have = (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) &&
+                (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) != 0;
+    if (!have) {
+        uint8_t base[6] = {};
+        if (esp_read_mac(base, ESP_MAC_WIFI_STA) == ESP_OK &&
+            (base[0] | base[1] | base[2] | base[3] | base[4] | base[5]) != 0) {
+            memcpy(mac, base, sizeof(mac));
+            have = true;
+        }
+    }
+    if (!have) {
+        ESP_LOGW(TAG, "MAC not readable yet (Wi-Fi interface not up); will retry on connect");
         return;
     }
+
     snprintf(s_mac, sizeof(s_mac), "%02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
@@ -168,6 +191,8 @@ void tts_end(void)
 
     echo_ha_tts_t evt = {};
     evt.follow_up = follow_up;
+    evt.timeout_ms = s_follow_up_timeout_ms;
+    s_follow_up_timeout_ms = 0;
     esp_err_t err = echo_event_bus_post(ECHO_EVT_HA_TTS_END, &evt, sizeof(evt));
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "could not publish TTS end: %s", esp_err_to_name(err));
@@ -288,6 +313,12 @@ void handle_command(const char *json, size_t len)
         cJSON *conversation =
             cJSON_GetObjectItemCaseSensitive(root, ECHO_HA_KEY_CONVERSATION);
         s_follow_up = cJSON_IsTrue(conversation);
+        /* A follow-up window (conversation mode) is opened for the server's
+         * "timeout" ms; 0/absent means "use the firmware default". */
+        cJSON *timeout = cJSON_GetObjectItemCaseSensitive(root, ECHO_HA_KEY_TIMEOUT);
+        s_follow_up_timeout_ms = (cJSON_IsNumber(timeout) && timeout->valuedouble > 0.0)
+                                     ? (uint32_t)(timeout->valuedouble + 0.5)
+                                     : 0;
         tts_begin_if_needed();
         tts_arm_end_timer();
         if (s_callbacks.on_play_audio != nullptr) {
@@ -384,7 +415,10 @@ void ws_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGI(TAG, "connected to ws://%s:%u%s", s_server_ip, (unsigned)s_server_port,
                  ECHO_HA_WS_PATH);
         post_status(true);
-        /* Handshake: the server keys its settings and OTA targets by MAC. */
+        /* The handshake carries the MAC, which on the P4 is only readable once
+         * the Wi-Fi interface exists (it lives on the C6), so re-read it here
+         * rather than trusting the value cached during echo_ha_init(). */
+        load_mac();
         echo_ha_send_versions();
         break;
     case WEBSOCKET_EVENT_DISCONNECTED:
@@ -397,6 +431,7 @@ void ws_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
         /* A dropped link must never leave the mic muted or a turn half-open. */
         s_tts_active = false;
         s_follow_up = false;
+        s_follow_up_timeout_ms = 0;
         if (s_tts_timer != nullptr) {
             esp_timer_stop(s_tts_timer);
         }

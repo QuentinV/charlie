@@ -8,6 +8,14 @@
 set(ww_sources "echo_wakeword.cpp")
 set(ww_requires esp_timer)
 
+# Bench aid: a loudness gate that stands in for the trained model so the whole
+# microphone -> Charlie -> speaker path can be exercised before hey_charlie.tflite
+# exists. Exports echo_wakeword_mock_engine (include/echo_wakeword_mock.h). It
+# needs no extra managed components.
+if(CONFIG_ECHO_WAKEWORD_TEST_ENGINE)
+    list(APPEND ww_sources "engines/mock_engine.cpp")
+endif()
+
 if(CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED)
     set(ww_engine_source "${CMAKE_CURRENT_LIST_DIR}/engines/tflite_engine.cpp")
     if(NOT EXISTS "${ww_engine_source}")

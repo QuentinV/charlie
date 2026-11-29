@@ -664,9 +664,19 @@ esp_err_t echo_wifi_get_mac(char *buf, size_t size)
         return ESP_ERR_INVALID_ARG;
     }
     uint8_t mac[6] = {};
-    esp_err_t err = esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    if (err != ESP_OK) {
-        return err;
+    /* The P4 has no radio: esp_read_mac(ESP_MAC_WIFI_STA) yields zeros because
+     * there is no STA MAC in its eFuse. The station MAC lives on the C6 and is
+     * only reachable through esp_wifi (remote -> hosted) once the interface
+     * exists, so try that first and fall back to esp_read_mac. */
+    bool have = (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) &&
+                (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) != 0;
+    if (!have) {
+        uint8_t base[6] = {};
+        if (esp_read_mac(base, ESP_MAC_WIFI_STA) != ESP_OK ||
+            (base[0] | base[1] | base[2] | base[3] | base[4] | base[5]) == 0) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        memcpy(mac, base, sizeof(mac));
     }
     snprintf(buf, size, "%02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);

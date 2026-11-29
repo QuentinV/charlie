@@ -11,6 +11,6 @@
 idf_component_register(
     SRCS "echo_ha.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES echo_core json esp_timer esp_app_format nvs_flash
+    REQUIRES echo_core json esp_timer esp_app_format nvs_flash esp_wifi
     PRIV_REQUIRES "espressif__esp_websocket_client"
 )

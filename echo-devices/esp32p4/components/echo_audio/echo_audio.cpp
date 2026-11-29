@@ -56,7 +56,7 @@ static const char *TAG = "echo_audio";
 #define CAP_TASK_STACK        8192
 #define CAP_TASK_PRIO         6
 #define PLAY_TASK_STACK       8192
-#define PLAY_TASK_PRIO        5
+#define PLAY_TASK_PRIO        7
 
 /* Bring-up diagnostic: log the free-stack low-water mark of both audio tasks
  * every N ms, sampled from the playback task's idle path. Set to 0 to compile
@@ -86,11 +86,75 @@ static struct {
 
     TaskHandle_t cap_task;
     TaskHandle_t play_task;
+
+    volatile bool preroll_pending;   /* flush the pre-roll on the next frame   */
 } s_audio;
+
+#if CONFIG_ECHO_AUDIO_CHANNEL_DIAG
+/* One-shot per-channel level check: confirms which I2S slot carries the mic. */
+static uint64_t s_diag_l_sumsq;
+static uint64_t s_diag_r_sumsq;
+static uint32_t s_diag_frames;
+static bool     s_diag_done;
+#endif
+
+/* Wake-word pre-roll: a rolling window of the most recent microphone audio,
+ * sent ahead of the live utterance when the wake word fires. It mirrors the
+ * ESP32HomeAssistant library, which seeds its capture buffer with the whole
+ * inference window so the server sees (and validates) the wake-word audio. Written
+ * and read by the capture task only, so no lock is needed. */
+static int16_t *s_preroll;
+static size_t   s_preroll_cap;    /* samples */
+static size_t   s_preroll_write;
+static size_t   s_preroll_filled;
+
+static void preroll_push(const int16_t *pcm, size_t samples)
+{
+    if (s_preroll == NULL || s_preroll_cap == 0) {
+        return;
+    }
+    for (size_t i = 0; i < samples; i++) {
+        s_preroll[s_preroll_write] = pcm[i];
+        s_preroll_write = (s_preroll_write + 1) % s_preroll_cap;
+        if (s_preroll_filled < s_preroll_cap) {
+            s_preroll_filled++;
+        }
+    }
+}
+
+/* Deliver the buffered window to the sink, oldest -> newest, in capture-sized
+ * chunks so the VAD in the sink still sees whole 20 ms frames. */
+static void preroll_deliver(echo_audio_pcm_cb_t sink, void *ctx, int16_t *scratch,
+                            size_t scratch_frames)
+{
+    if (s_preroll == NULL || s_preroll_cap == 0 || s_preroll_filled == 0 ||
+        scratch_frames == 0) {
+        return;
+    }
+    size_t idx = (s_preroll_filled >= s_preroll_cap) ? s_preroll_write : 0;
+    size_t remaining = s_preroll_filled;
+    while (remaining > 0) {
+        size_t chunk = remaining > scratch_frames ? scratch_frames : remaining;
+        for (size_t i = 0; i < chunk; i++) {
+            scratch[i] = s_preroll[idx];
+            idx = (idx + 1) % s_preroll_cap;
+        }
+        sink(scratch, chunk, true, ctx);
+        remaining -= chunk;
+    }
+}
 
 /* ------------------------------------------------------------------------- */
 /* capture task                                                              */
 /* ------------------------------------------------------------------------- */
+
+/* Frames to discard so a codec (re)open's ADC power-up spike never reaches the
+ * pre-roll buffer, the wake gate (monitor) or the utterance. */
+static uint32_t settle_frames_for(uint32_t ms)
+{
+    const uint32_t samples = (uint32_t)((uint64_t)ms * CAPTURE_RATE_HZ / 1000u);
+    return (samples + CAPTURE_FRAMES - 1u) / CAPTURE_FRAMES;
+}
 
 static void capture_task(void *arg)
 {
@@ -100,11 +164,28 @@ static void capture_task(void *arg)
      * and the wake-word / voice callbacks, which is where the depth comes from. */
     static int16_t stereo[CAPTURE_FRAMES * 2];
     static int16_t mono[CAPTURE_FRAMES];
+    uint32_t settle_left = 0;
 
     while (true) {
         /* The I/O lock also parks this task for the whole of a playback turn. */
         xSemaphoreTake(s_audio.io_lock, portMAX_DELAY);
-        esp_err_t err = echo_audio_platform_open(CAPTURE_RATE_HZ);
+        /* Only (re)open when the codec is not already at the capture rate: a
+         * playback turn leaves it at the TTS rate, so this is a no-op in the
+         * steady state and the open path is never re-entered every iteration. */
+        esp_err_t err = ESP_OK;
+        if (echo_audio_platform_opened_rate() != CAPTURE_RATE_HZ) {
+            err = echo_audio_platform_open(CAPTURE_RATE_HZ);
+        }
+        if (echo_audio_platform_take_reopened()) {
+            /* A codec (re)open starts with a near-full-scale ADC spike; drop the
+             * first frames rather than feed them to the ring / monitor / sink. */
+            const uint32_t frames = settle_frames_for(CONFIG_ECHO_AUDIO_SETTLE_MS);
+            if (frames > 0) {
+                settle_left = frames;
+                ESP_LOGI(TAG, "codec (re)opened: discarding %u settle frame(s)",
+                         (unsigned)frames);
+            }
+        }
         if (err == ESP_OK) {
             err = echo_audio_platform_read(stereo, CAPTURE_FRAMES);
         }
@@ -115,9 +196,38 @@ static void capture_task(void *arg)
             continue;
         }
 
+        if (settle_left > 0) {
+            settle_left--;
+            continue;   /* discard the settle frame */
+        }
+
+#if CONFIG_ECHO_AUDIO_CHANNEL_DIAG
+        if (!s_diag_done) {
+            for (size_t i = 0; i < CAPTURE_FRAMES; i++) {
+                const int32_t l = stereo[i * 2];
+                const int32_t r = stereo[i * 2 + 1];
+                s_diag_l_sumsq += (uint64_t)(l * l);
+                s_diag_r_sumsq += (uint64_t)(r * r);
+            }
+            s_diag_frames += CAPTURE_FRAMES;
+            if (s_diag_frames >= CAPTURE_RATE_HZ) {   /* ~1 s */
+                const double l_rms = sqrt((double)s_diag_l_sumsq / (double)s_diag_frames);
+                const double r_rms = sqrt((double)s_diag_r_sumsq / (double)s_diag_frames);
+                ESP_LOGI(TAG, "channel diag: left RMS %.0f, right RMS %.0f "
+                              "(the microphone is the louder slot)",
+                         l_rms, r_rms);
+                s_diag_done = true;
+            }
+        }
+#endif
+
         for (size_t i = 0; i < CAPTURE_FRAMES; i++) {
             mono[i] = stereo[i * 2];   /* left slot = ES8311 ADC (microphone) */
         }
+
+        /* Always keep the rolling pre-roll window current, whether or not a
+         * capture is active, so a wake word can be sent with its own audio. */
+        preroll_push(mono, CAPTURE_FRAMES);
 
         xSemaphoreTake(s_audio.cfg_lock, portMAX_DELAY);
         echo_audio_pcm_cb_t monitor = s_audio.monitor;
@@ -130,10 +240,20 @@ static void capture_task(void *arg)
         xSemaphoreGive(s_audio.cfg_lock);
 
         if (monitor != NULL) {
-            monitor(mono, CAPTURE_FRAMES, monitor_ctx);
+            monitor(mono, CAPTURE_FRAMES, false, monitor_ctx);
         }
         if (sink != NULL) {
-            sink(mono, CAPTURE_FRAMES, sink_ctx);
+            if (s_audio.preroll_pending) {
+                /* First frame of a new utterance: send the buffered wake-word
+                 * window first (oldest -> newest), flagged as pre-roll so the
+                 * consumer does not run its voice-activity logic on it. The
+                 * current frame is already in the buffer, so it is not sent
+                 * twice. */
+                s_audio.preroll_pending = false;
+                preroll_deliver(sink, sink_ctx, mono, CAPTURE_FRAMES);
+            } else {
+                sink(mono, CAPTURE_FRAMES, false, sink_ctx);
+            }
         }
         if (expired) {
             /* Safety cap reached; the sink (echo_voice) usually ends earlier. */
@@ -204,6 +324,8 @@ static void playback_task(void *arg)
             s_audio.playback_active = true;
             active = true;
             turn_start_us = esp_timer_get_time();
+            ESP_LOGI(TAG, "playback turn start (%u Hz, ring free %u B)", (unsigned)rate,
+                     (unsigned)xStreamBufferSpacesAvailable(s_audio.tx_ring));
             (void)echo_audio_platform_write(stereo, got / (2 * sizeof(int16_t)));
             continue;
         }
@@ -223,6 +345,7 @@ static void playback_task(void *arg)
         echo_audio_platform_pa(false);
         s_audio.playback_active = false;
         active = false;
+        ESP_LOGI(TAG, "playback turn end");
         xSemaphoreGive(s_audio.io_lock);
     }
 }
@@ -277,6 +400,25 @@ esp_err_t echo_audio_start(void)
         return ESP_ERR_NO_MEM;
     }
 
+#if CONFIG_ECHO_AUDIO_PREROLL_MS > 0
+    /* Wake-word pre-roll buffer (see preroll_push/deliver). PSRAM first: it is
+     * ~32 KB and only touched once per 20 ms frame; internal RAM as fallback. */
+    s_preroll_cap = (size_t)CAPTURE_RATE_HZ * (CONFIG_ECHO_AUDIO_PREROLL_MS) / 1000;
+    s_preroll = (int16_t *)heap_caps_malloc(s_preroll_cap * sizeof(int16_t),
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_preroll == NULL) {
+        s_preroll = (int16_t *)heap_caps_malloc(s_preroll_cap * sizeof(int16_t),
+                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (s_preroll == NULL) {
+        ESP_LOGW(TAG, "pre-roll buffer (%u B) unavailable: utterances start at the wake",
+                 (unsigned)(s_preroll_cap * sizeof(int16_t)));
+        s_preroll_cap = 0;
+    } else {
+        ESP_LOGI(TAG, "wake-word pre-roll: %d ms", CONFIG_ECHO_AUDIO_PREROLL_MS);
+    }
+#endif
+
     s_audio.started = true;
     ESP_LOGI(TAG, "capture started at %d Hz mono", CAPTURE_RATE_HZ);
     return ESP_OK;
@@ -303,6 +445,14 @@ esp_err_t echo_audio_stop(void)
         vStreamBufferDelete(s_audio.tx_ring);
         s_audio.tx_ring = NULL;
     }
+    if (s_preroll != NULL) {
+        heap_caps_free(s_preroll);
+        s_preroll = NULL;
+    }
+    s_preroll_cap = 0;
+    s_preroll_write = 0;
+    s_preroll_filled = 0;
+    s_audio.preroll_pending = false;
     s_audio.capture_active = false;
     s_audio.playback_active = false;
     return ESP_OK;
@@ -325,7 +475,8 @@ esp_err_t echo_audio_set_monitor(echo_audio_pcm_cb_t cb, void *ctx)
     return ESP_OK;
 }
 
-esp_err_t echo_audio_capture_start(echo_audio_pcm_cb_t sink, void *ctx, uint32_t max_ms)
+esp_err_t echo_audio_capture_start(echo_audio_pcm_cb_t sink, void *ctx, uint32_t max_ms,
+                                   bool preroll)
 {
     if (!s_audio.started) {
         return ESP_ERR_INVALID_STATE;
@@ -339,6 +490,9 @@ esp_err_t echo_audio_capture_start(echo_audio_pcm_cb_t sink, void *ctx, uint32_t
     s_audio.capture_deadline_us =
         max_ms ? esp_timer_get_time() + (int64_t)max_ms * 1000 : 0;
     s_audio.capture_active = true;
+    /* Only a fresh wake-word turn carries the buffered wake-word window; a
+     * conversation follow-up records just its own speech. */
+    s_audio.preroll_pending = preroll && (s_preroll != NULL);
     xSemaphoreGive(s_audio.cfg_lock);
     return ESP_OK;
 }
@@ -372,8 +526,10 @@ esp_err_t echo_audio_play(const int16_t *pcm, size_t samples, uint32_t sample_ra
     }
 
     /* Note the rate before pushing so the playback task picks it up on its first
-     * frame of the turn. */
+     * frame of the turn, and clear the end-of-turn flag: new audio means the turn
+     * is not over (echo_audio_play_end() is what ends it). */
     s_audio.tx_rate = sample_rate_hz ? sample_rate_hz : DEFAULT_TTS_RATE_HZ;
+    s_audio.tx_end = false;
 
     int16_t stereo[PLAY_FRAMES * 2];
     size_t done = 0;
@@ -390,8 +546,9 @@ esp_err_t echo_audio_play(const int16_t *pcm, size_t samples, uint32_t sample_ra
         const size_t sent = xStreamBufferSend(s_audio.tx_ring, stereo, bytes,
                                               pdMS_TO_TICKS(PLAY_PUSH_TIMEOUT_MS));
         if (sent < bytes) {
-            ESP_LOGW(TAG, "playback queue full, dropped %u of %u bytes",
-                     (unsigned)(bytes - sent), (unsigned)bytes);
+            ESP_LOGW(TAG, "playback queue full, dropped %u of %u bytes (ring free %u B)",
+                     (unsigned)(bytes - sent), (unsigned)bytes,
+                     (unsigned)xStreamBufferSpacesAvailable(s_audio.tx_ring));
         }
         done += chunk;
     }
@@ -469,7 +626,7 @@ esp_err_t echo_audio_start(void) { return ESP_ERR_INVALID_STATE; }
 esp_err_t echo_audio_stop(void)  { return ESP_OK; }
 bool      echo_audio_is_ready(void) { return false; }
 esp_err_t echo_audio_set_monitor(echo_audio_pcm_cb_t cb, void *ctx) { (void)cb; (void)ctx; return ESP_ERR_INVALID_STATE; }
-esp_err_t echo_audio_capture_start(echo_audio_pcm_cb_t sink, void *ctx, uint32_t max_ms) { (void)sink; (void)ctx; (void)max_ms; return ESP_ERR_INVALID_STATE; }
+esp_err_t echo_audio_capture_start(echo_audio_pcm_cb_t sink, void *ctx, uint32_t max_ms, bool preroll) { (void)sink; (void)ctx; (void)max_ms; (void)preroll; return ESP_ERR_INVALID_STATE; }
 esp_err_t echo_audio_capture_stop(void) { return ESP_OK; }
 bool      echo_audio_capture_active(void) { return false; }
 esp_err_t echo_audio_play(const int16_t *pcm, size_t samples, uint32_t sample_rate_hz) { (void)pcm; (void)samples; (void)sample_rate_hz; return ESP_ERR_INVALID_STATE; }

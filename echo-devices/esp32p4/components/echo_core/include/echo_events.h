@@ -128,7 +128,9 @@ typedef struct {
 
 /** Payload of ECHO_EVT_HA_TTS_END. */
 typedef struct {
-    bool follow_up;  /*!< Server asked to reopen the mic without a wake word. */
+    bool     follow_up;  /*!< Server asked to reopen the mic without a wake word. */
+    uint32_t timeout_ms; /*!< Follow-up window from playAudio ("timeout"), 0 = use
+                              the firmware default. */
 } echo_ha_tts_t;
 
 /** Payload of ECHO_EVT_HA_TEXT (``feedback`` / ``updateDisplays`` commands). */

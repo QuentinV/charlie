@@ -26,4 +26,27 @@ menu "echo_wakeword"
             Extremely noisy: one log line per 10 ms hop. Enable only while tuning the
             threshold on real kitchen audio.
 
+    config ECHO_WAKEWORD_TEST_ENGINE
+        bool "TEST ONLY: loudness-gate engine (no model needed)"
+        default n
+        help
+            Builds engines/mock_engine.cpp and registers a 0/1 energy gate as the
+            scoring engine. Any 40 ms window whose RMS crosses
+            ECHO_WAKEWORD_TEST_RMS reports full confidence, so a clap or a spoken
+            phrase drives the whole conversation path
+            (echo_audio -> echo_wakeword -> echo_voice -> echo_ha) without the
+            trained "Hey Charlie" model. It is a bench aid, not a wake word: leave
+            it off and attach the TFLite engine
+            (ECHO_WAKEWORD_ENGINE_ENABLED) once hey_charlie.tflite is flashed.
+
+    config ECHO_WAKEWORD_TEST_RMS
+        int "TEST ONLY: RMS level that triggers the loudness gate"
+        range 100 8000
+        default 800
+        depends on ECHO_WAKEWORD_TEST_ENGINE
+        help
+            16-bit full-scale RMS a 40 ms window must exceed to count as a hit.
+            Raise it in a noisy room, lower it if quiet speech is missed. Only
+            meaningful while ECHO_WAKEWORD_TEST_ENGINE is set.
+
 endmenu

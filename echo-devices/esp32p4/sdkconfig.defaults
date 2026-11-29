@@ -115,6 +115,10 @@ CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=54
 # default - the same portal can also set it at runtime (NVS namespace "echo_ha").
 # CONFIG_ECHO_HA_SERVER_IP="192.168.1.10"
 # CONFIG_ECHO_HA_PORT=9303
+# Connect to the Charlie server at boot. The server address is normally set at
+# runtime through the setup portal (NVS namespace "echo_ha"), so the build-time
+# value is left empty.
+CONFIG_ECHO_HA_ENABLED=y
 
 # Bring the hosted station up at boot and, when it has no credentials (or keeps
 # failing), start the "configuration mode" SoftAP + captive portal.
@@ -163,9 +167,58 @@ CONFIG_ECHO_AUDIO_PA_GPIO=53
 CONFIG_ECHO_AUDIO_I2C_PORT=1
 CONFIG_ECHO_AUDIO_I2C_ADDR=0x18
 CONFIG_ECHO_AUDIO_SAMPLE_RATE_HZ=16000
-CONFIG_ECHO_AUDIO_MIC_GAIN_DB=30
+CONFIG_ECHO_AUDIO_MIC_GAIN_DB=42
 CONFIG_ECHO_AUDIO_SPEAKER_VOLUME=70
+
+# --- Capture quality: ES8311 ADC high-pass + automatic level control (ALC) ----
+# Robust capture for an unknown room: the ADC high-pass removes DC/rumble and the
+# hardware ALC adapts the level (quiet room lifted, loud room backed off) with a
+# noise gate between utterances. esp_codec_dev does NOT set the ALC registers, so
+# they live here; ECHO_AUDIO_ADC_DUMP_REGS prints the effective values once at
+# open. Set ECHO_AUDIO_DIGITAL_MIC=y only if the board routes a PDM MEMS mic.
+# CONFIG_ECHO_AUDIO_DIGITAL_MIC is not set
+CONFIG_ECHO_AUDIO_ADC_HPF=y
+CONFIG_ECHO_AUDIO_ADC_REG1B=0x0A
+CONFIG_ECHO_AUDIO_ADC_REG1C=0x6A
+CONFIG_ECHO_AUDIO_ALC_ENABLED=y
+CONFIG_ECHO_AUDIO_ALC_REG18=0x3A
+CONFIG_ECHO_AUDIO_ALC_REG19=0x88
+CONFIG_ECHO_AUDIO_ALC_REG1A=0x77
+# Bring-up diagnostics (one-shot lines): the ADC register dump and the L/R slot
+# RMS check. Turn both off once the microphone path is confirmed.
+CONFIG_ECHO_AUDIO_ADC_DUMP_REGS=y
+CONFIG_ECHO_AUDIO_CHANNEL_DIAG=y
+# Wake-word audio is sent with the utterance (see ECHO_AUDIO_PREROLL_MS above):
+# 1 s covers the whole phrase and hides the trigger -> record latency.
+CONFIG_ECHO_AUDIO_PREROLL_MS=1000
+# Frames dropped after each codec (re)open so the ADC power-up spike cannot
+# reach the wake gate or an utterance.
+CONFIG_ECHO_AUDIO_SETTLE_MS=100
+
 CONFIG_ECHO_VOICE_ENABLED=y
+# Adaptive turn-taking: the threshold is max(SILENCE_RMS, noise_floor * factor),
+# so utterance ends work in a quiet or a loud room.
+CONFIG_ECHO_VOICE_SILENCE_RMS=150
+CONFIG_ECHO_VOICE_VAD_NOISE_FACTOR=4
+CONFIG_ECHO_VOICE_VAD_MAX_RMS=2000
+# Conversation mode (matches the ESP32HomeAssistant library): after a reply the
+# device waits this long for the user to speak (server "timeout" wins when sent),
+# then drops back to the wake word; a 1 s warm-up keeps the reply's tail from
+# re-triggering detection.
+CONFIG_ECHO_VOICE_FOLLOWUP_TIMEOUT_MS=10000
+CONFIG_ECHO_VOICE_TTS_WARMUP_MS=1000
+
+# --- Wake word: TEST loudness-gate engine -------------------------------------
+# Bench aid while the trained "Hey Charlie" model does not exist yet: a 0/1 RMS
+# gate stands in for the model so a clap or a spoken phrase drives the whole
+# microphone -> Charlie -> speaker path. It is NOT a wake word. Once
+# hey_charlie.tflite is flashed in the "model" partition, set
+# CONFIG_ECHO_WAKEWORD_TEST_ENGINE=n and enable CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED
+# instead (see components/echo_wakeword/engines/mock_engine.cpp).
+CONFIG_ECHO_WAKEWORD_TEST_ENGINE=y
+# 16-bit full-scale RMS a 40 ms window must exceed to count as a hit: raise it in
+# a noisy room, lower it if quiet speech is missed.
+CONFIG_ECHO_WAKEWORD_TEST_RMS=6000
 
 # --- Boot status screen (echo_status) -----------------------------------------
 # Paints a diagnostic page (RAM/PSRAM, Wi-Fi, time, sensors, panels, audio) on

@@ -18,8 +18,9 @@
  *
  * The I2S data path always runs *stereo* 16-bit: esp_codec_dev's I2S data
  * interface rejects an odd channel count (see audio_codec_data_i2s.c). The ES8311
- * ADC is mono, so with no_dac_ref=true the microphone is on the left slot and the
- * right slot is empty; the facade keeps only the left sample.
+ * ADC is mono; on this board the same microphone sample appears on both slots
+ * (no_dac_ref does not blank the right slot here), so the facade simply keeps the
+ * left sample.
  */
 #include "echo_audio_internal.h"
 #include "echo_audio_ctrl_if.h"
@@ -44,14 +45,71 @@ static const char *TAG = "echo_audio";
 #define AUDIO_FS_BITS     16
 #define AUDIO_FS_CHANNELS 2   /* esp_codec_dev requires an even channel count */
 
+/* A Kconfig bool that is off is not defined at all, so it cannot be used as a
+ * struct initialiser value; fold it into a 0/1 macro first. */
+#ifdef CONFIG_ECHO_AUDIO_DIGITAL_MIC
+#  define ECHO_AUDIO_DIGITAL_MIC_CFG 1
+#else
+#  define ECHO_AUDIO_DIGITAL_MIC_CFG 0
+#endif
+
 static i2s_chan_handle_t       s_tx;
 static i2s_chan_handle_t       s_rx;
 static esp_codec_dev_handle_t  s_dev;
 static bool                    s_ready;
 static bool                    s_open;
 static uint32_t                s_open_rate;
+static volatile bool           s_reopened;   /* set on a real open, read by the facade */
 static int                     s_volume = CONFIG_ECHO_AUDIO_SPEAKER_VOLUME;
 static int                     s_mic_gain = CONFIG_ECHO_AUDIO_MIC_GAIN_DB;
+
+/* ADC post-open tuning.
+ *
+ * esp_codec_dev's ES8311 driver configures the ADC during open() (registers 0x14
+ * analog mic + PGA, 0x16 ADC gain scale, 0x17 ADC volume, and 0x1B/0x1C for the
+ * DC-cancel / high-pass). It exposes neither the high-pass values nor the ALC, so
+ * the capture-quality block is applied here, right after the driver has brought
+ * the codec up. See the matching echo_audio Kconfig options. */
+static void apply_adc_dsp(void)
+{
+#if CONFIG_ECHO_AUDIO_ADC_HPF
+    (void)esp_codec_dev_write_reg(s_dev, 0x1B, CONFIG_ECHO_AUDIO_ADC_REG1B);
+    (void)esp_codec_dev_write_reg(s_dev, 0x1C, CONFIG_ECHO_AUDIO_ADC_REG1C);
+#else
+    (void)esp_codec_dev_write_reg(s_dev, 0x1B, 0x00);
+    (void)esp_codec_dev_write_reg(s_dev, 0x1C, 0x00);
+#endif
+
+#if CONFIG_ECHO_AUDIO_ALC_ENABLED
+    /* Automatic level control + noise gate on the ADC: 0x18 ALC enable + window,
+     * 0x19 ALC max level, 0x1A automute / noise gate (ES8311 datasheet). The
+     * values are Kconfig-driven because esp_codec_dev does not set them and the
+     * right numbers depend on the room. */
+    (void)esp_codec_dev_write_reg(s_dev, 0x18, CONFIG_ECHO_AUDIO_ALC_REG18);
+    (void)esp_codec_dev_write_reg(s_dev, 0x19, CONFIG_ECHO_AUDIO_ALC_REG19);
+    (void)esp_codec_dev_write_reg(s_dev, 0x1A, CONFIG_ECHO_AUDIO_ALC_REG1A);
+#endif
+}
+
+#if CONFIG_ECHO_AUDIO_ADC_DUMP_REGS
+/* Verify the microphone path from the console without a scope: the gain registers
+ * (0x14/0x16/0x17) and the capture DSP (0x18/0x19/0x1A/0x1B/0x1C). Runs once, on
+ * the first open, so a rate change does not repeat it. */
+static void dump_adc_regs_once(void)
+{
+    static bool dumped = false;
+    if (dumped) {
+        return;
+    }
+    dumped = true;
+    static const int regs[] = {0x14, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C};
+    for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+        int value = -1;
+        (void)esp_codec_dev_read_reg(s_dev, regs[i], &value);
+        ESP_LOGI(TAG, "ES8311 ADC reg 0x%02X = 0x%02X", regs[i], (unsigned)(value & 0xFF));
+    }
+}
+#endif /* CONFIG_ECHO_AUDIO_ADC_DUMP_REGS */
 
 esp_err_t echo_audio_platform_init(void)
 {
@@ -115,7 +173,7 @@ esp_err_t echo_audio_platform_init(void)
         .pa_reverted = false,
         .master_mode = false,     /* the ESP32-P4 is the I2S master */
         .use_mclk = true,
-        .digital_mic = false,
+        .digital_mic = ECHO_AUDIO_DIGITAL_MIC_CFG,
         .invert_mclk = false,
         .invert_sclk = false,
         .no_dac_ref = true,       /* left slot = microphone, right slot empty */
@@ -163,6 +221,18 @@ bool echo_audio_platform_ready(void)
     return s_ready;
 }
 
+bool echo_audio_platform_take_reopened(void)
+{
+    const bool was = s_reopened;
+    s_reopened = false;
+    return was;
+}
+
+uint32_t echo_audio_platform_opened_rate(void)
+{
+    return s_open ? s_open_rate : 0;
+}
+
 esp_err_t echo_audio_platform_open(uint32_t sample_rate_hz)
 {
     if (!s_ready) {
@@ -190,8 +260,18 @@ esp_err_t echo_audio_platform_open(uint32_t sample_rate_hz)
     }
     esp_codec_dev_set_out_vol(s_dev, s_volume);
     esp_codec_dev_set_in_gain(s_dev, s_mic_gain);
+    apply_adc_dsp();
+#if CONFIG_ECHO_AUDIO_ADC_DUMP_REGS
+    dump_adc_regs_once();
+#endif
+
+    /* The ADC/DAC power-up spike is handled by the facade, which discards the
+     * first frames after a (re)open (see echo_audio_platform_take_reopened and
+     * CONFIG_ECHO_AUDIO_SETTLE_MS). Draining here instead would hold the I/O lock
+     * for far too long (each internal read has a 1 s timeout). */
     s_open = true;
     s_open_rate = sample_rate_hz;
+    s_reopened = true;
     return ESP_OK;
 }
 
@@ -256,6 +336,8 @@ void echo_audio_platform_pa(bool on)
 
 esp_err_t echo_audio_platform_init(void)   { return ESP_ERR_INVALID_STATE; }
 bool      echo_audio_platform_ready(void)  { return false; }
+bool      echo_audio_platform_take_reopened(void) { return false; }
+uint32_t  echo_audio_platform_opened_rate(void) { return 0; }
 esp_err_t echo_audio_platform_open(uint32_t sample_rate_hz) { (void)sample_rate_hz; return ESP_ERR_INVALID_STATE; }
 esp_err_t echo_audio_platform_close(void)  { return ESP_OK; }
 esp_err_t echo_audio_platform_read(int16_t *stereo, size_t frames) { (void)stereo; (void)frames; return ESP_ERR_INVALID_STATE; }

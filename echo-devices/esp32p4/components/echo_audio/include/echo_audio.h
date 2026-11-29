@@ -38,8 +38,14 @@ extern "C" {
 
 /**
  * @brief PCM callback. @p pcm is 16-bit mono at ECHO_AUDIO_SAMPLE_RATE_HZ (16 kHz).
+ *
+ * @p preroll is true only for the buffered wake-word window that is sent ahead of
+ * the live frames when an utterance opens (see CONFIG_ECHO_AUDIO_PREROLL_MS): the
+ * consumer must forward it but must NOT treat it as live audio (no voice-activity
+ * or end-of-turn logic — it is history and its silence would end the turn early).
  */
-typedef void (*echo_audio_pcm_cb_t)(const int16_t *pcm, size_t samples, void *ctx);
+typedef void (*echo_audio_pcm_cb_t)(const int16_t *pcm, size_t samples, bool preroll,
+                                    void *ctx);
 
 /**
  * @brief Bring up I2S, the ES8311 and the PA. Idempotent.
@@ -68,11 +74,14 @@ esp_err_t echo_audio_set_monitor(echo_audio_pcm_cb_t cb, void *ctx);
 /**
  * @brief Record one utterance and deliver it to @p sink until stopped.
  *
- * Replaces any monitor-driven wake word use with an utterance tap. @p max_ms is a
- * safety cap (0 = no cap); echo_voice normally stops the capture earlier on
- * silence. The sink runs on the capture task.
+ * @p max_ms is a safety cap (0 = no cap); echo_voice normally stops the capture
+ * earlier on silence. When @p preroll is true the buffered wake-word window is
+ * delivered to the sink first (flagged as pre-roll) — that is for a fresh
+ * wake-word turn only; a conversation follow-up passes false so the wake-word
+ * audio is not resent. The sink runs on the capture task.
  */
-esp_err_t echo_audio_capture_start(echo_audio_pcm_cb_t sink, void *ctx, uint32_t max_ms);
+esp_err_t echo_audio_capture_start(echo_audio_pcm_cb_t sink, void *ctx, uint32_t max_ms,
+                                   bool preroll);
 
 /** @brief Stop an utterance capture (no-op when none is running). */
 esp_err_t echo_audio_capture_stop(void);

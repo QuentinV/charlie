@@ -49,6 +49,7 @@
 #include "echo_ui.h"
 #include "echo_voice.h"
 #include "echo_wakeword.h"
+#include "echo_wakeword_mock.h"
 #include "echo_wakeword_tflite.h"
 #include "echo_wifi.h"
 
@@ -348,7 +349,14 @@ extern "C" void app_main(void)
      *     engine cannot load it, so a missing model degrades to buffer-only mode
      *     instead of aborting boot. echo_audio must run after echo_display_init()
      *     because the ES8311 codec shares the display's I2C port. */
-#if CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED
+#if CONFIG_ECHO_WAKEWORD_TEST_ENGINE
+    /* Bench aid: a loudness gate stands in for the trained model so the whole
+     * microphone -> Charlie -> speaker path can be exercised before
+     * hey_charlie.tflite exists. Not a wake word; see engines/mock_engine.cpp.
+     * Mutually exclusive with the TFLite engine above the "1.9" note. */
+    (void)echo_wakeword_attach_engine(&echo_wakeword_mock_engine);
+#endif
+#if CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED && !CONFIG_ECHO_WAKEWORD_TEST_ENGINE
     if (esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40,
                                  "model") != NULL) {
         (void)echo_wakeword_attach_engine(&echo_wakeword_tflite_engine);
