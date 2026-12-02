@@ -2,7 +2,8 @@
  * Echo-Cook dual-display facade.
  *
  * MAIN : 10.1" Waveshare DSI panel, JD9365, 800x1280, RGB888, touch capable.
- * AUX  : 3.5" SPI TFT, 480x320, ST7796 (RGB565) or ILI9488 (RGB666), no touch.
+ * AUX  : 3.5" SPI TFT, 320x480 native (480x320 when SWAP_XY is on, see below);
+ *        ST7796 (RGB565) or ILI9488 (RGB666), no touch.
  *
  * Pixel data accepted by this API is always RGB565 so callers (LVGL, recipe
  * renderer) never deal with panel-specific formats. The DSI driver expands to

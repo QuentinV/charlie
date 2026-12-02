@@ -23,6 +23,7 @@
 #define ECHO_HA_CMD_FEEDBACK        "feedback"
 #define ECHO_HA_CMD_GET_VERSIONS    "getVersions"
 #define ECHO_HA_CMD_UPDATE_DISPLAYS "updateDisplays"
+#define ECHO_HA_CMD_UI_RELOAD       "uiReload"
 
 /* Fields carried by playAudio / updateDisplays. */
 #define ECHO_HA_KEY_CONVERSATION    "conversation"

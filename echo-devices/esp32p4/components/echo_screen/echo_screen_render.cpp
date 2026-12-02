@@ -66,11 +66,23 @@ static void apply_size(lv_obj_t *obj, const es_style_t *s)
         lv_obj_set_width(obj, lv_pct(s->w_pct));
     } else if (s->w >= 0) {
         lv_obj_set_width(obj, s->w);
+    } else {
+        /*
+         * The bundle said "content" (or said nothing). Not touching the property
+         * would leave LVGL's class default, and for a plain lv_obj that is
+         * LV_DPI_DEF: 130 px. Every container and button then became a 130x130
+         * box that clipped anything wider — a 28 px button label is ~250 px. The
+         * contract (docs/P1_SCREEN_DOCS.md) and es_style_t's own comment mean
+         * content here, so say it explicitly.
+         */
+        lv_obj_set_width(obj, LV_SIZE_CONTENT);
     }
     if (s->h_pct) {
         lv_obj_set_height(obj, lv_pct(s->h_pct));
     } else if (s->h >= 0) {
         lv_obj_set_height(obj, s->h);
+    } else {
+        lv_obj_set_height(obj, LV_SIZE_CONTENT);
     }
 }
 
@@ -107,26 +119,39 @@ static void apply_style(lv_obj_t *obj, const es_style_t *s, es_bundle_t *b)
 
 static void apply_flex(lv_obj_t *obj, const es_style_t *s)
 {
-    if (s->flex == ES_FLEX_ROW) {
+    const bool row = s->flex == ES_FLEX_ROW;
+    if (row) {
         lv_obj_set_flex_flow(obj, LV_FLEX_FLOW_ROW);
     } else if (s->flex == ES_FLEX_COLUMN) {
         lv_obj_set_flex_flow(obj, LV_FLEX_FLOW_COLUMN);
     } else {
         return;
     }
-    lv_flex_align_t main = LV_FLEX_ALIGN_START;
-    lv_flex_align_t cross = LV_FLEX_ALIGN_START;
+
+    /*
+     * `data-align` is horizontal (left/centre/right) and `data-valign` vertical
+     * (top/middle/bottom) — the axes the bundle author writes against — while
+     * lv_obj_set_flex_align() wants the flow's main and cross axis, which swap
+     * over between a row and a column. Mapping `align` onto the main axis meant
+     * a column centred its children vertically when the bundle asked for
+     * horizontal, and pushed them to the bottom when it asked for right.
+     */
+    lv_flex_align_t horizontal = LV_FLEX_ALIGN_START;
     if (s->align == ES_ALIGN_CENTER) {
-        main = LV_FLEX_ALIGN_CENTER;
+        horizontal = LV_FLEX_ALIGN_CENTER;
     } else if (s->align == ES_ALIGN_RIGHT) {
-        main = LV_FLEX_ALIGN_END;
+        horizontal = LV_FLEX_ALIGN_END;
     }
+
+    lv_flex_align_t vertical = LV_FLEX_ALIGN_START;
     if (s->valign == ES_VALIGN_MIDDLE) {
-        cross = LV_FLEX_ALIGN_CENTER;
+        vertical = LV_FLEX_ALIGN_CENTER;
     } else if (s->valign == ES_VALIGN_BOTTOM) {
-        cross = LV_FLEX_ALIGN_END;
+        vertical = LV_FLEX_ALIGN_END;
     }
-    lv_obj_set_flex_align(obj, main, cross, LV_FLEX_ALIGN_START);
+
+    lv_obj_set_flex_align(obj, row ? horizontal : vertical,
+                          row ? vertical : horizontal, LV_FLEX_ALIGN_START);
     if (s->gap) {
         if (s->flex == ES_FLEX_ROW) {
             lv_obj_set_style_pad_column(obj, s->gap, 0);
@@ -155,6 +180,28 @@ typedef struct {
     es_node_t    *node;
 } es_widget_ctx_t;
 
+/*
+ * The event context is owned by the widget, not by the node: a page that
+ * targets both panels is built once per panel, so each build allocates its own.
+ * LVGL sends LV_EVENT_DELETE when the widget goes away (deleting a screen
+ * deletes its whole tree), which is where the context is released. Without this
+ * every bundle swap leaks one context per bound widget.
+ */
+static void widget_ctx_deleted(lv_event_t *e)
+{
+    free(lv_event_get_user_data(e));
+}
+
+/** Actions in a chain, for the tap log line. */
+static uint16_t action_count(const es_action_t *first)
+{
+    uint16_t count = 0;
+    for (const es_action_t *a = first; a != NULL; a = a->next) {
+        count++;
+    }
+    return count;
+}
+
 static void widget_event_cb(lv_event_t *e)
 {
     lv_event_code_t  code = lv_event_get_code(e);
@@ -162,6 +209,20 @@ static void widget_event_cb(lv_event_t *e)
     if (ctx == NULL || ctx->node == NULL) {
         return;
     }
+    const char *id = ctx->node->id != NULL ? ctx->node->id : "?";
+
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED) {
+        /*
+         * A press that never becomes a tap leaves "press" and "release" but no
+         * "tap": LVGL sends LV_EVENT_RELEASED whatever happens, while
+         * LV_EVENT_CLICKED is only sent when no scroll object took the press
+         * (lv_indev.c). That is the difference between a touch that never
+         * arrived and a tap swallowed by a scroll sink.
+         */
+        ESP_LOGD(TAG, "%s on widget \"%s\"", code == LV_EVENT_PRESSED ? "press" : "release", id);
+        return;
+    }
+
     es_event_t ev;
     if (code == LV_EVENT_CLICKED) {
         ev = ES_EV_TAP;
@@ -171,6 +232,8 @@ static void widget_event_cb(lv_event_t *e)
         return;
     }
     if (ctx->node->on[ev].first != NULL) {
+        ESP_LOGI(TAG, "%s on widget \"%s\" (%u actions)", ev == ES_EV_TAP ? "tap" : "long press", id,
+                 (unsigned)action_count(ctx->node->on[ev].first));
         es_actions_post(ctx->node->on[ev].first, ctx->panel, NULL);
     }
 }
@@ -182,6 +245,8 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
                              echo_screen_t panel)
 {
     lv_obj_t *obj = NULL;
+    /* Which panel copy is being built: 0 main, 1 aux (see es_node_t::obj). */
+    const uint8_t slot = panel == ECHO_SCREEN_AUX ? 1 : 0;
 
     switch (node->type) {
     case ES_NODE_SCREEN:
@@ -230,7 +295,7 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
         es_bind_render(node->segments, node->segment_count, text, sizeof(text));
         lv_label_set_text(label, text);
         apply_text_style(label, &node->style, b);
-        node->text_obj = label;
+        node->text_obj[slot] = label;
         break;
     }
     case ES_NODE_IMAGE: {
@@ -264,6 +329,14 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
         es_bind_render(node->value_segments, node->value_segment_count, value, sizeof(value));
         lv_bar_set_value(obj, atoi(value), LV_ANIM_OFF);
         apply_style(obj, &node->style, b);
+        if (node->style.w < 0 && node->style.w_pct == 0) {
+            /*
+             * "Content" is meaningless for a bar — it has no children, so
+             * apply_size()'s LV_SIZE_CONTENT would make it zero-width. Spanning
+             * the parent is the useful default; `data-w` overrides it.
+             */
+            lv_obj_set_width(obj, lv_pct(100));
+        }
         break;
     }
     case ES_NODE_TOGGLE: {
@@ -279,8 +352,14 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
         es_bind_render(node->segments, node->segment_count, text, sizeof(text));
         lv_label_set_text(label, text);
         apply_text_style(label, &node->style, b);
+        /* Kept like the button's label: without it a bound toggle label would
+         * be "refreshed" by writing a label text into the toggle container. */
+        node->text_obj[slot] = label;
         lv_obj_t *sw = lv_switch_create(obj);
         lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+        /* A child object is scrollable by default too: it must not become the
+         * scroll sink of a tap that drifts (see the flag clearing below). */
+        lv_obj_clear_flag(sw, LV_OBJ_FLAG_SCROLLABLE);
         break;
     }
     default:
@@ -292,12 +371,34 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
         return NULL;
     }
 
+    /*
+     * Every node is a flex item of its parent: `data-grow` shares the parent's
+     * main axis with its siblings (a row splits its width, a column its height).
+     * Set here rather than in apply_style(): a label applies its style through
+     * apply_text_style() and a button builds its own flow, so only the container
+     * builders ever reach apply_style().
+     */
+    lv_obj_set_style_flex_grow(obj, node->style.grow ? 1 : 0, 0);
+
     if (node->flags & ES_NODE_FLAG_HIDDEN) {
         lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
     }
     if (node->flags & ES_NODE_FLAG_DISABLED) {
         lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_opa(obj, LV_OPA_50, 0);
+    }
+
+    /*
+     * Every object lv_obj_create()/lv_label_create() returns is scrollable by
+     * default (lv_obj_constructor sets obj->scrollable = 1), and LVGL turns a
+     * press that drifts past CONFIG_LV_INDEV_DEF_SCROLL_LIMIT into a scroll. On
+     * release it only sends LV_EVENT_CLICKED when nothing scrolled
+     * (lv_indev.c: "if(scroll_obj == NULL)"), so a tap that moved a few pixels
+     * inside one of those containers was silently lost. Only the nodes the
+     * bundle marks as scroll surfaces may be scroll sinks.
+     */
+    if (node->type != ES_NODE_LIST && node->type != ES_NODE_SCROLL) {
+        lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
     }
 
     /* Attach the event bridge when the node binds tap or long press. */
@@ -309,10 +410,16 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
             lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(obj, widget_event_cb, LV_EVENT_CLICKED, ctx);
             lv_obj_add_event_cb(obj, widget_event_cb, LV_EVENT_LONG_PRESSED, ctx);
+            /* A press is logged so a tap that never arrives leaves a trace. */
+            lv_obj_add_event_cb(obj, widget_event_cb, LV_EVENT_PRESSED, ctx);
+            lv_obj_add_event_cb(obj, widget_event_cb, LV_EVENT_RELEASED, ctx);
+            /* es_render_page_free() deletes the tree without walking the nodes
+             * again, so the context must die with its widget. */
+            lv_obj_add_event_cb(obj, widget_ctx_deleted, LV_EVENT_DELETE, ctx);
         }
     }
 
-    node->obj = obj;
+    node->obj[slot] = obj;
     return obj;
 }
 
@@ -354,9 +461,37 @@ esp_err_t es_render_page(es_page_t *page, lv_display_t *disp)
     lv_obj_set_layout(scr, LV_LAYOUT_FLEX);
     apply_style(scr, &page->root->style, b);
     apply_flex(scr, &page->root->style);
+
+    /*
+     * A page root usually declares no size, and apply_style() now turns "no
+     * size" into LV_SIZE_CONTENT for the widgets it builds. A screen is sized by
+     * its display instead.
+     */
+    lv_display_t *scr_disp = lv_display_get_default();
+    if (scr_disp != NULL) {
+        lv_obj_set_size(scr, lv_display_get_horizontal_resolution(scr_disp),
+                        lv_display_get_vertical_resolution(scr_disp));
+    }
+
     if (!page->root->style.bg.set) {
         lv_obj_set_style_bg_color(scr, color_of(&b->theme_bg, lv_color_hex(0x0E1216)), 0);
         lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    }
+
+    /*
+     * The screen is an ancestor of every widget on the page, and LVGL makes
+     * every object scrollable (lv_obj_constructor: `obj->scrollable = 1`). A
+     * scrollable ancestor that can scroll on the drag axis becomes the pointer's
+     * scroll object, and lv_indev.c only sends LV_EVENT_CLICKED when no scroll
+     * object was engaged — so every press that drifted past
+     * CONFIG_LV_INDEV_DEF_SCROLL_LIMIT was swallowed, with nothing on screen to
+     * show for it (a page that fits the display has nothing to scroll). The
+     * nodes get the flag cleared in render_node(); the root screen is built here
+     * and was missed. A page that really wants to scroll declares `data-scroll`
+     * and keeps the flag.
+     */
+    if (page->root->style.scroll_dir == ES_SCROLL_NONE) {
+        lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     }
 
     /* Determine which panel this build belongs to from the display pointer. */
@@ -384,83 +519,93 @@ void es_render_page_free(es_page_t *page)
 
 /* ------------------------------------------------------------- var refresh */
 
-/* Re-render one node's text/value binding, returning true when it changed. */
-static bool refresh_node(es_node_t *node, const char *path)
+/* Does this template reference @p path? A NULL path asks for "any variable". */
+static bool segments_reference(const es_segment_t *segments, uint16_t count, const char *path)
+{
+    for (uint16_t i = 0; i < count; i++) {
+        if (segments[i].path == NULL) {
+            continue;
+        }
+        if (path == NULL || strcmp(segments[i].path, path) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Re-render one node's text/value binding into the widgets of panel @p slot,
+ * returning true when it changed. @p path selects one variable; NULL means
+ * "every binding of this node", which is what a page refresh does when the page
+ * becomes the visible one.
+ */
+static bool refresh_node(es_node_t *node, uint8_t slot, const char *path)
 {
     bool changed = false;
 
     /* Text template. */
-    if (node->segments != NULL && node->segment_count > 0) {
-        bool references = false;
-        for (uint16_t i = 0; i < node->segment_count; i++) {
-            if (node->segments[i].path != NULL && strcmp(node->segments[i].path, path) == 0) {
-                references = true;
-                break;
-            }
-        }
-        if (references) {
-            char text[512];
-            es_bind_render(node->segments, node->segment_count, text, sizeof(text));
-            lv_obj_t *target = node->text_obj != NULL ? node->text_obj : node->obj;
-            if (target != NULL) {
-                lv_label_set_text(target, text);
-                changed = true;
-            }
-        }
-    }
-
-    /* Value template (bar/toggle). */
-    if (node->value_segments != NULL && node->value_segment_count > 0) {
-        bool references = false;
-        for (uint16_t i = 0; i < node->value_segment_count; i++) {
-            if (node->value_segments[i].path != NULL &&
-                strcmp(node->value_segments[i].path, path) == 0) {
-                references = true;
-                break;
-            }
-        }
-        if (references && node->obj != NULL && node->type == ES_NODE_BAR) {
-            char value[32];
-            es_bind_render(node->value_segments, node->value_segment_count, value, sizeof(value));
-            lv_bar_set_value(node->obj, atoi(value), LV_ANIM_OFF);
+    if (node->segments != NULL && node->segment_count > 0 &&
+        segments_reference(node->segments, node->segment_count, path)) {
+        char text[512];
+        es_bind_render(node->segments, node->segment_count, text, sizeof(text));
+        /* Only a text node has its label as the node object itself; a button or
+         * toggle keeps the label in text_obj (writing a label text into a
+         * container would corrupt it). */
+        lv_obj_t *target = node->text_obj[slot] != NULL
+                               ? node->text_obj[slot]
+                               : (node->type == ES_NODE_TEXT ? node->obj[slot] : NULL);
+        if (target != NULL) {
+            lv_label_set_text(target, text);
             changed = true;
         }
     }
 
+    /* Value template (bar/toggle). */
+    if (node->value_segments != NULL && node->value_segment_count > 0 &&
+        segments_reference(node->value_segments, node->value_segment_count, path) &&
+        node->obj[slot] != NULL && node->type == ES_NODE_BAR) {
+        char value[32];
+        es_bind_render(node->value_segments, node->value_segment_count, value, sizeof(value));
+        lv_bar_set_value(node->obj[slot], atoi(value), LV_ANIM_OFF);
+        changed = true;
+    }
+
     for (es_node_t *c = node->first_child; c != NULL; c = c->next_sibling) {
-        if (refresh_node(c, path)) {
+        if (refresh_node(c, slot, path)) {
             changed = true;
         }
     }
     return changed;
 }
 
+void es_render_refresh_page(es_page_t *page, uint8_t slot, const char *path)
+{
+    if (page == NULL || page->root == NULL || slot > 1 || !page->built[slot]) {
+        return;
+    }
+    refresh_node(page->root, slot, path);
+}
+
+/*
+ * Apply one variable to the panels.
+ *
+ * Only the page each panel is showing is walked. Pages stay built once visited,
+ * so walking every built page meant up to 32 pages x 256 nodes on the UI task
+ * per changed variable, for labels nobody could see; a page that appears later
+ * is corrected by es_render_refresh_page() from show_page().
+ */
 void es_render_refresh_var(const char *path)
 {
+    static const echo_screen_t PANELS[2] = {ECHO_SCREEN_MAIN, ECHO_SCREEN_AUX};
     es_bundle_t *b = es_bundle();
     if (b == NULL || path == NULL) {
         return;
     }
-    for (uint16_t i = 0; i < b->page_count; i++) {
-        if ((!b->pages[i].built[0] && !b->pages[i].built[1]) || b->pages[i].root == NULL) {
+    for (uint8_t slot = 0; slot < 2; slot++) {
+        const uint8_t idx = es_actions_current(PANELS[slot]);
+        if (idx == 0xFF || idx >= b->page_count) {
             continue;
         }
-        refresh_node(b->pages[i].root, path);
-    }
-}
-
-void es_render_refresh_all(void)
-{
-    es_bundle_t *b = es_bundle();
-    if (b == NULL) {
-        return;
-    }
-    for (uint16_t i = 0; i < b->page_count; i++) {
-        if ((!b->pages[i].built[0] && !b->pages[i].built[1]) || b->pages[i].root == NULL) {
-            continue;
-        }
-        for (es_node_t *n = b->pages[i].root->first_child; n != NULL; n = n->next_sibling) {
-            refresh_node(n, NULL);
-        }
+        es_render_refresh_page(&b->pages[idx], slot, path);
     }
 }

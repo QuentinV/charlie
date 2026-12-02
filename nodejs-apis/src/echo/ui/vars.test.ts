@@ -1,10 +1,18 @@
 import { loadDevice, resolveDeviceProperty } from '../screensUpdates';
-import { parseDeviceVarPath, resolveVars } from './vars';
+import { clockOf, parseDeviceVarPath, resolveVars } from './vars';
+import { openSession, resetCookForTest } from '../cook/session';
 
 jest.mock('../screensUpdates', () => ({
     loadDevice: jest.fn(),
     resolveDeviceProperty: jest.fn(),
 }));
+
+jest.mock('../../skills/timers/service', () => ({
+    listTimers: jest.fn(() => []),
+}));
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const timers = require('../../skills/timers/service').listTimers as jest.Mock;
 
 const load = loadDevice as unknown as jest.Mock;
 const resolve = resolveDeviceProperty as unknown as jest.Mock;
@@ -85,5 +93,79 @@ describe('resolveVars', () => {
             'external.devices.Chambre.state',
         ]);
         expect(load).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('timer and cook variables', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        timers.mockReturnValue([]);
+        resetCookForTest();
+    });
+
+    it('formats a countdown the way the panel prints it', () => {
+        expect(clockOf(272000)).toBe('4:32');
+        expect(clockOf(0)).toBe('0:00');
+        expect(clockOf(3723000)).toBe('1:02:03');
+    });
+
+    it('prints the live timers as ready-to-use text', async () => {
+        timers.mockReturnValue([
+            { id: '1', label: 'Pates', remainingMs: 272000 },
+            { id: '2', remainingMs: 3723000 },
+        ] as any[]);
+
+        const result = await resolveVars([
+            'external.timers.summary',
+            'external.timers.lines',
+            'external.timers.count',
+        ]);
+        expect(result.values['external.timers.summary']).toBe(
+            'Pates 4:32 · Minuteur 1:02:03'
+        );
+        expect(result.values['external.timers.lines']).toBe(
+            'Pates 4:32\nMinuteur 1:02:03'
+        );
+        expect(result.values['external.timers.count']).toBe('2');
+    });
+
+    it('says so when nothing is cooking', async () => {
+        const result = await resolveVars([
+            'external.cook.title',
+            'external.cook.progress',
+        ]);
+        expect(result.values['external.cook.title']).toBe('Aucune recette en cours');
+        expect(result.values['external.cook.progress']).toBe('');
+    });
+
+    it('reports the session of the device that asked, and only that one', async () => {
+        openSession('AA-BB-CC-DD-EE-FF', {
+            _id: 'r1',
+            summary: '',
+            recipe: {
+                title: 'Gratin',
+                steps: ['a', 'b', 'c'],
+                ingredients: [],
+                prepTimeS: 0,
+                cookTimeS: 0,
+            },
+        } as any);
+
+        const mine = await resolveVars(
+            ['external.cook.title', 'external.cook.progress'],
+            { mac: 'aa:bb:cc:dd:ee:ff' }
+        );
+        expect(mine.values['external.cook.title']).toBe('Gratin');
+        expect(mine.values['external.cook.progress']).toBe('1/3');
+
+        const other = await resolveVars(['external.cook.title'], {
+            mac: '11:22:33:44:55:66',
+        });
+        expect(other.values['external.cook.title']).toBe('Aucune recette en cours');
+    });
+
+    it('reports a timer path it cannot resolve', async () => {
+        const result = await resolveVars(['external.timers.nope']);
+        expect(result.unsupported).toEqual(['external.timers.nope']);
     });
 });

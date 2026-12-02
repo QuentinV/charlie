@@ -55,11 +55,18 @@ export async function runUiAction(
     if (!handler) {
         return { ok: false, error: `unknown action "${name}"` };
     }
+    const started = Date.now();
     try {
         const result = await handler(params ?? {}, ctx);
+        // The device only logs the HTTP status of an action, so the duration is
+        // logged here: it is the first term of what a tap costs.
+        logEcho(ctx.ip ?? '', `[ui] action ${name} ok in ${Date.now() - started} ms`);
         return { ok: true, result };
     } catch (e: any) {
-        logEcho(ctx.ip ?? '', `[ui] action ${name} failed: ${e?.message ?? e}`);
+        logEcho(
+            ctx.ip ?? '',
+            `[ui] action ${name} failed in ${Date.now() - started} ms: ${e?.message ?? e}`
+        );
         return { ok: false, error: String(e?.message ?? e) };
     }
 }

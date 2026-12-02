@@ -7,6 +7,7 @@ import profile from './impl/profile';
 import memory from './impl/memory';
 import shopping from './impl/shopping';
 import recipes from './impl/recipes';
+import cook from './impl/cook';
 import vision from './impl/vision';
 
 export const getActions = async (): Promise<Tools> => ({
@@ -18,5 +19,6 @@ export const getActions = async (): Promise<Tools> => ({
     ...memory,
     ...shopping,
     ...recipes,
+    ...cook,
     ...vision,
 });

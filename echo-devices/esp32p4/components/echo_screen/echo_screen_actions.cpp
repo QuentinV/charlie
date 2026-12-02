@@ -118,14 +118,26 @@ static esp_err_t show_page(echo_screen_t panel, uint8_t page_index, bool push)
     if (disp == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+
+    uint8_t    slot = panel_index(panel);
+    const bool reused = page->built[slot];
+
     esp_err_t err = es_render_page(page, disp);
     if (err != ESP_OK) {
         return err;
     }
-
-    uint8_t slot = panel_index(panel);
     if (page->screen[slot] == NULL) {
         return ESP_ERR_INVALID_STATE;
+    }
+
+    /*
+     * A page keeps its widgets once built, and es_render_refresh_var() only
+     * touches the page a panel is showing — so a value that moved while this page
+     * was hidden was applied to no widget at all. Re-apply its bindings now; a
+     * fresh build is already current and needs nothing.
+     */
+    if (reused) {
+        es_render_refresh_page(page, slot, NULL);
     }
 
     /* Already on the UI task under the LVGL lock: load directly instead of
@@ -183,11 +195,27 @@ esp_err_t es_navigate_back(echo_screen_t panel)
         return ESP_ERR_NO_MEM;
     }
     uint8_t slot = panel_index(panel);
-    if (s_depth[slot] <= 1) {
-        return ESP_ERR_NOT_FOUND; /* nothing to go back to */
+    if (s_depth[slot] > 1) {
+        s_depth[slot]--;
+        return show_page(panel, s_stack[slot][s_depth[slot] - 1], false);
     }
-    s_depth[slot]--;
-    return show_page(panel, s_stack[slot][s_depth[slot] - 1], false);
+
+    /*
+     * Nothing was pushed: the page was reached with a swipe (a step does not
+     * push) or it is the panel's default page. Returning "not found" made the
+     * bundle's Back button indistinguishable from a broken one, so fall back to
+     * the default page — where a page stack starts, which is what "back" means
+     * to the finger that pressed it.
+     */
+    es_bundle_t *b = es_bundle();
+    if (b == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint8_t def = b->targets_default[slot];
+    if (def == 0xFF || def == s_current[slot]) {
+        return ESP_ERR_NOT_FOUND; /* already there: nothing to go back to */
+    }
+    return show_page(panel, def, false);
 }
 
 esp_err_t es_actions_step(echo_screen_t panel, int delta)
@@ -293,16 +321,17 @@ static void set_node_flag(echo_screen_t panel, const char *id, bool hidden, bool
     } else {
         node->flags &= (uint16_t)~ES_NODE_FLAG_DISABLED;
     }
-    if (node->obj != NULL) {
+    lv_obj_t *target = node->obj[panel_index(panel)];
+    if (target != NULL) {
         if (hidden) {
-            lv_obj_add_flag(node->obj, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(target, LV_OBJ_FLAG_HIDDEN);
         } else {
-            lv_obj_remove_flag(node->obj, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(target, LV_OBJ_FLAG_HIDDEN);
         }
         if (disabled) {
-            lv_obj_add_state(node->obj, LV_STATE_DISABLED);
+            lv_obj_add_state(target, LV_STATE_DISABLED);
         } else {
-            lv_obj_remove_state(node->obj, LV_STATE_DISABLED);
+            lv_obj_remove_state(target, LV_STATE_DISABLED);
         }
     }
 }

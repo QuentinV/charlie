@@ -331,7 +331,9 @@ const routes: RestApis = {
                 if (paths.length === 0) {
                     return { values: {}, missing: [], unsupported: [] };
                 }
-                const resolved = await resolveVars(paths);
+                const resolved = await resolveVars(paths, {
+                    mac: deviceMac(params.id),
+                });
                 const revision = await getUiRevision(deviceMac(params.id));
                 return { ...resolved, rev: revision?.rev ?? 0 };
             },

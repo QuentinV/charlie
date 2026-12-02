@@ -48,6 +48,54 @@ export type RestApiFullHandler = (
 
 export type RestApis = { [route: string]: RestApi };
 
+// --- Skills
+
+/** What one turn tells a skill about itself. */
+export interface SkillTurn {
+    /** Echo the utterance came from, when it came through a device. */
+    echoIp?: string;
+    /** Recognized speaker, when the voice profile identified one. */
+    user?: string;
+    /** Conversation/session id of the turn. */
+    sessionId?: string;
+}
+
+/** The state a skill context resolves to for one turn. */
+export interface SkillContextState {
+    /** True when the context applies (its intents and prompt are enabled). */
+    active: boolean;
+    /** Block appended to the LLM's system prompt while the context is active. */
+    prompt?: string;
+}
+
+/**
+ * Extra conversation context a skill can activate for a turn.
+ *
+ * `name` is the block under `contexts:` in `ai/nlu/intents.yml`: while it is
+ * active those intents become matchable *in addition* to the global ones. The
+ * prompt is the same information handed to the LLM, so a question the router
+ * cannot classify still gets an answer about what the house is doing.
+ */
+export interface SkillContext {
+    /** Context name, e.g. `cooking`. */
+    name: string;
+    /**
+     * Decide per turn. Must be cheap (memory, not the network) and must not
+     * throw — the registry isolates failures, but a failing skill is inactive.
+     */
+    resolve(turn: SkillTurn): Promise<SkillContextState> | SkillContextState;
+}
+
+/** One skill: its REST surface and the contexts it can activate. */
+export interface Skill {
+    /** Stable id, used in logs (`cook`, `recipes`…). */
+    id: string;
+    /** Routes merged into `/api` (see `skills/index.ts`). */
+    apis?: RestApis;
+    /** Contexts this skill may activate for a turn. */
+    contexts?: SkillContext[];
+}
+
 // --- Echo
 
 /** Payload of the `versions` message sent by an echo on every connect. */

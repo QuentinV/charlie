@@ -21,6 +21,7 @@ import {
 } from './identity';
 import { EchoVersions } from '../types';
 import { maybeStartOta, maybeStartOtaForSilentDevice } from './ota';
+import { publishCookUi } from './cook/publish';
 
 export const connectedEchos: { [key: string]: any } = {};
 
@@ -186,6 +187,14 @@ export function setupEchoListen() {
                     );
                     
                     startScreenUpdatesForIp(ip);
+
+                    // Echo-Cook: the bundle is generated per device (the recipe
+                    // library and a possible cooking session), so a device gets
+                    // a UI as soon as it identifies itself. Fire-and-forget: a
+                    // slow publish must not hold the socket handler.
+                    publishCookUi(mac ?? normalizeIp(ip)).catch((e) =>
+                        console.log('[cook] initial publish failed:', e)
+                    );
 
                     // Automatic OTA: fire-and-forget so a slow settings write
                     // never delays the socket handler. The previous document

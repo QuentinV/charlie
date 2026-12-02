@@ -22,6 +22,17 @@ const PUBLIC_ROUTES: { method: string; path: string }[] = [
 
 const FIRMWARE_PATH = /^\/api\/echo\/[^/]+\/latest\/firmware\.bin$/;
 
+/**
+ * Echo screen bundles. The device polls and posts these with nothing but its
+ * MAC (`X-Echo-Mac`) — like the OTA download it has no way to send a token, and
+ * it is the same trust model as the WebSocket bridge on 9303 (unauthenticated,
+ * LAN). Method-scoped on purpose: publishing a bundle (`PUT /ui`,
+ * `PUT /ui/html`) and rolling back stay authenticated, so an attacker on the
+ * LAN still cannot replace what a panel shows.
+ */
+const DEVICE_UI_READ = /^\/api\/echo\/[^/]+\/ui(\/rev|\/vars)?$/;
+const DEVICE_UI_ACTIONS = /^\/api\/echo\/[^/]+\/ui\/actions$/;
+
 export function isPublicRoute(method: string, path: string): boolean {
     const m = (method ?? 'GET').toUpperCase();
     const p = (path ?? '').replace(/\/+$/, '') || '/';
@@ -29,6 +40,8 @@ export function isPublicRoute(method: string, path: string): boolean {
     if (m === 'OPTIONS') return true;
     if (p === '/api-docs' || p.startsWith('/api-docs/')) return true;
     if (m === 'GET' && FIRMWARE_PATH.test(p)) return true;
+    if (m === 'GET' && DEVICE_UI_READ.test(p)) return true;
+    if (m === 'POST' && DEVICE_UI_ACTIONS.test(p)) return true;
 
     return PUBLIC_ROUTES.some((r) => r.method === m && r.path === p);
 }

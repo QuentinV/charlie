@@ -178,6 +178,23 @@ static void handle_gesture(echo_screen_t panel, echo_gesture_kind_t kind)
     }
 }
 
+/*
+ * Charlie published a new revision (a recipe was picked, a step moved, the dish
+ * is done). The command is only a hint: the bundle still travels over HTTP, so
+ * all this does is wake the fetch task instead of waiting for the next poll.
+ *
+ * Runs on the event loop task, so it must not block: es_fetch_wake() only gives
+ * a semaphore.
+ */
+static void ui_reload_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    es_fetch_wake();
+}
+
 static void gesture_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -250,6 +267,10 @@ esp_err_t echo_screen_init(void)
     err = echo_event_bus_subscribe(ECHO_EVT_AIR_GESTURE, gesture_handler, NULL);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "air gesture subscribe failed: %s", esp_err_to_name(err));
+    }
+    err = echo_event_bus_subscribe(ECHO_EVT_UI_RELOAD, ui_reload_handler, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "UI reload subscribe failed: %s", esp_err_to_name(err));
     }
 
     /* A cached bundle paints the UI before Wi-Fi is up. */

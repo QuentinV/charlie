@@ -33,7 +33,7 @@ import {
  *     resolves them, not the server.
  *
  * Layout runs on the device (LVGL flex), so the same page reflows onto both the
- * 800x1280 main panel and the 480x320 aux panel. Declaring `data-targets` on a
+ * 800x1280 main panel and the 320x480 aux panel. Declaring `data-targets` on a
  * page narrows it to one panel; the default is both.
  *
  * Validation is the same `validateBundle()` the publish path uses, so a bundle

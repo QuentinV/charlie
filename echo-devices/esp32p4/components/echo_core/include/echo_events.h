@@ -45,13 +45,15 @@ typedef enum {
     ECHO_EVT_WIFI_CONFIG_MODE, /*!< Setup AP up/down. payload: echo_wifi_config_t.            */
     /* OTA — appended so existing ids keep their values. */
     ECHO_EVT_OTA_REQUESTED,    /*!< Server asked to update. echo_ota owns the flash. No data. */
+    /* Screen bundles — appended so existing ids keep their values. */
+    ECHO_EVT_UI_RELOAD,        /*!< Charlie published a new bundle revision. No data.    */
     ECHO_EVT_MAX
 } echo_event_id_t;
 
 /** Which physical panel a UI command targets. */
 typedef enum {
     ECHO_SCREEN_MAIN = 0,  /*!< 10.1" DSI panel (JD9365, 800x1280) - touch. */
-    ECHO_SCREEN_AUX  = 1,  /*!< 3.5" SPI panel (480x320) - no touch.          */
+    ECHO_SCREEN_AUX  = 1,  /*!< 3.5" SPI panel (320x480) - no touch.          */
 } echo_screen_t;
 
 /** Screens the UI knows about. Extend together with the LVGL screen registry. */

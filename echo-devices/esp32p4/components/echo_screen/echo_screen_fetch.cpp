@@ -19,6 +19,7 @@
 #include "cJSON.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -31,10 +32,29 @@
 static const char *TAG = "es_fetch";
 
 #define ES_HTTP_BODY_MAX   (192 * 1024)
-#define ES_ACTION_QUEUE    4
+#define ES_ACTION_QUEUE    8
 #define ES_ACTION_NAME_MAX 64
 #define ES_ACTION_PARAMS_MAX 512
 #define ES_REQUEST_MAX     16
+
+/*
+ * Charlie serves its REST API under a prefix: `defaultApiPath` in
+ * nodejs-apis/src/swagger.ts is "/api/", so the device routes are
+ *
+ *   GET  /api/echo/<dashed-mac>/ui/rev        revision poll
+ *   GET  /api/echo/<dashed-mac>/ui            the bundle
+ *   GET  /api/echo/<dashed-mac>/ui/vars       variables
+ *   POST /api/echo/<dashed-mac>/ui/actions    `call` actions
+ *
+ * The prefix lives in one place here (echo_ota already spells it out in
+ * ECHO_OTA_URL_FORMAT): dropping it makes every poll a silent 404 and the
+ * panels stay on the "waiting for UI" message.
+ */
+#define ES_API_PREFIX      "/api"
+#define ES_ROUTE_REV       ES_API_PREFIX "/echo/%s/ui/rev"
+#define ES_ROUTE_BUNDLE    ES_API_PREFIX "/echo/%s/ui"
+#define ES_ROUTE_VARS      ES_API_PREFIX "/echo/%s/ui/vars?"
+#define ES_ROUTE_ACTION    ES_API_PREFIX "/echo/%s/ui/actions"
 
 typedef struct {
     char action[ES_ACTION_NAME_MAX];
@@ -56,6 +76,8 @@ static SemaphoreHandle_t s_requests_lock;
 static char              s_requests[ES_REQUEST_MAX][ES_VAR_PATH_MAX];
 static size_t            s_request_count;
 static bool              s_running;
+/* The first poll logs the URL: a wrong host, port or path is visible there. */
+static bool              s_logged_url;
 
 /* --------------------------------------------------------------- HTTP layer */
 
@@ -199,13 +221,28 @@ static void poll_revision(void)
     device_id(id, sizeof(id));
 
     char path[96];
-    snprintf(path, sizeof(path), "/echo/%s/ui/rev", id);
+    snprintf(path, sizeof(path), ES_ROUTE_REV, id);
+
+    if (!s_logged_url) {
+        s_logged_url = true;
+        char     host[64] = {0};
+        uint16_t port     = 0;
+        if (echo_ha_get_server(host, sizeof(host), &port) == ESP_OK) {
+            ESP_LOGI(TAG, "polling http://%s:%u%s (device %s)", host,
+                     (unsigned)CONFIG_ECHO_SCREEN_HTTP_PORT, path, id);
+        }
+    }
 
     http_ctx_t ctx = {0};
     esp_err_t  err = http_perform(HTTP_METHOD_GET, path, NULL, &ctx);
     if (err != ESP_OK || ctx.status != 200 || ctx.body == NULL) {
         if (err != ESP_OK) {
             ESP_LOGD(TAG, "rev poll failed: %s", esp_err_to_name(err));
+        } else if (ctx.status != 200) {
+            /* A wrong path (`/echo/` instead of `/api/echo/`), a wrong port or
+             * a device route the auth gate protects lands here. Without this
+             * line the panels just stay on the "waiting for UI" message. */
+            ESP_LOGW(TAG, "rev poll: HTTP %d for %s", ctx.status, path);
         }
         free(ctx.body);
         return;
@@ -237,7 +274,9 @@ static void download_bundle(void)
     device_id(id, sizeof(id));
 
     char path[96];
-    snprintf(path, sizeof(path), "/echo/%s/ui", id);
+    snprintf(path, sizeof(path), ES_ROUTE_BUNDLE, id);
+
+    const int64_t started = esp_timer_get_time();
 
     http_ctx_t ctx = {0};
     esp_err_t  err = http_perform(HTTP_METHOD_GET, path, NULL, &ctx);
@@ -256,22 +295,39 @@ static void download_bundle(void)
         return;
     }
 
+    const int64_t fetched = esp_timer_get_time();
+    const size_t  length = ctx.len;
+
     es_bundle_t *bundle = es_bundle_parse(ctx.body, ctx.len);
     if (bundle == NULL) {
         ESP_LOGE(TAG, "bundle rejected by the parser");
         free(ctx.body);
         return;
     }
-
-    save_cache(ctx.body, ctx.len);
-    free(ctx.body);
+    const int64_t parsed = esp_timer_get_time();
 
     uint32_t rev = bundle->rev;
     if (es_bundle_install(bundle) != ESP_OK) {
         es_bundle_free(bundle);
+        free(ctx.body);
         return;
     }
-    ESP_LOGI(TAG, "bundle rev %u installed", (unsigned)rev);
+    const int64_t installed = esp_timer_get_time();
+
+    /* The cache copy is written *after* the panel has the new tree: it costs a
+     * read of the outgoing bundle plus two writes of this bundle to SPIFFS, and
+     * a tap must not wait on flash I/O to see its UI. */
+    save_cache(ctx.body, ctx.len);
+    free(ctx.body);
+
+    ESP_LOGI(TAG,
+             "bundle rev %u installed (%u KB: %u ms fetch, %u ms parse, %u ms install, "
+             "%u ms cache)",
+             (unsigned)rev, (unsigned)(length / 1024),
+             (unsigned)((fetched - started) / 1000),
+             (unsigned)((parsed - fetched) / 1000),
+             (unsigned)((installed - parsed) / 1000),
+             (unsigned)((esp_timer_get_time() - installed) / 1000));
 }
 
 /* -------------------------------------------------------------- variables */
@@ -308,7 +364,7 @@ static void refresh_remote_vars(void)
     device_id(id, sizeof(id));
 
     char query[1200];
-    size_t off = (size_t)snprintf(query, sizeof(query), "/echo/%s/ui/vars?", id);
+    size_t off = (size_t)snprintf(query, sizeof(query), ES_ROUTE_VARS, id);
     for (size_t i = 0; i < count && off + 1 < sizeof(query); i++) {
         off += (size_t)snprintf(query + off, sizeof(query) - off, "p=%s&",
                                 paths[i] != NULL ? paths[i] : "");
@@ -374,7 +430,7 @@ static void drain_action_posts(void)
         device_id(id, sizeof(id));
 
         char path[96];
-        snprintf(path, sizeof(path), "/echo/%s/ui/actions", id);
+        snprintf(path, sizeof(path), ES_ROUTE_ACTION, id);
 
         char body[ES_ACTION_NAME_MAX + ES_ACTION_PARAMS_MAX + 48];
         if (item.params[0] != '\0') {
@@ -388,6 +444,12 @@ static void drain_action_posts(void)
         esp_err_t  err = http_perform(HTTP_METHOD_POST, path, body, &ctx);
         if (err != ESP_OK || ctx.status < 200 || ctx.status >= 300) {
             ESP_LOGW(TAG, "action \"%s\" not delivered (HTTP %d)", item.action, ctx.status);
+        } else if (ctx.body != NULL && strstr(ctx.body, "\"ok\":false") != NULL) {
+            /* A refused action still answers 200 ({ok:false,error:...}): without
+             * this line a tap that does nothing leaves no trace at all. */
+            ESP_LOGW(TAG, "action \"%s\" refused: %.180s", item.action, ctx.body);
+        } else {
+            ESP_LOGD(TAG, "action \"%s\" ok (HTTP %d)", item.action, ctx.status);
         }
         free(ctx.body);
     }
@@ -419,6 +481,23 @@ static void fetch_task(void *arg)
         uint32_t wait_ms = (uint32_t)CONFIG_ECHO_SCREEN_POLL_INTERVAL_S * 1000u;
         if (wait_ms < 1000u) {
             wait_ms = 1000u;
+        }
+
+        /* Live values (a timer countdown) refresh on their own ttl, not on the
+         * revision interval: wake for whichever comes first. The floor keeps a
+         * bundle that declares a tiny ttl from flooding the server. */
+        uint32_t due_ms = es_vars_next_remote_due_ms();
+        if (due_ms < wait_ms) {
+            wait_ms = due_ms;
+        }
+#if defined(CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS) && \
+    CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS > 0
+        if (wait_ms < (uint32_t)CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS) {
+            wait_ms = (uint32_t)CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS;
+        }
+#endif
+        if (wait_ms < 250u) {
+            wait_ms = 250u;
         }
         xSemaphoreTake(s_wake, pdMS_TO_TICKS(wait_ms));
     }
@@ -479,6 +558,10 @@ void es_fetch_post_action(const char *action, const cJSON *params)
         ESP_LOGW(TAG, "action queue full, \"%s\" dropped", action);
         return;
     }
+    /* The answer to this action usually moves a variable (the step just
+     * advanced): ask for every `external.*` value on the same wake, instead of
+     * letting the panel wait out the variable's own ttl. */
+    es_vars_invalidate_remote();
     es_fetch_wake();
 }
 

@@ -136,9 +136,15 @@ struct es_node {
     es_node_t *first_child;
     es_node_t *next_sibling;
 
-    /* Runtime: the LVGL object this node produced (NULL until rendered). */
-    lv_obj_t *obj;
-    lv_obj_t *text_obj; /* label inside a button/toggle */
+    /*
+     * Runtime: the LVGL object this node produced, one per panel — NULL until
+     * rendered. A page that targets both panels is built twice, and a single
+     * pointer would only remember the last build, leaving the other panel's copy
+     * permanently stale (the aux build happens after the main one). Index 0 is
+     * the main panel, index 1 the aux one.
+     */
+    lv_obj_t *obj[2];
+    lv_obj_t *text_obj[2]; /* label inside a button/toggle */
 };
 
 /** Node flags. */
@@ -224,11 +230,25 @@ esp_err_t es_render_page(es_page_t *page, lv_display_t *disp);
 /** Free a page's widgets and screen. */
 void es_render_page_free(es_page_t *page);
 
-/** Re-apply every binding that references @p path. */
+/**
+ * Re-apply, on the pages a panel is showing, every binding that references
+ * @p path.
+ *
+ * Pages a panel is not showing are refreshed when they are shown
+ * (es_actions_show() -> es_render_refresh_page()), so a value that moved while
+ * its page was hidden is correct the moment the page appears.
+ */
 void es_render_refresh_var(const char *path);
 
-/** Re-apply all bindings (used after a bundle swap). */
-void es_render_refresh_all(void);
+/**
+ * Re-apply the bindings of one built page.
+ *
+ * @param page Page to walk.
+ * @param slot 0 for the main panel, 1 for the aux panel (which built copy).
+ * @param path Variable to re-apply, or NULL to re-apply every binding (used
+ *             when a page becomes the visible one).
+ */
+void es_render_refresh_page(es_page_t *page, uint8_t slot, const char *path);
 
 /* --------------------------------------------------------------- binding */
 
@@ -296,8 +316,30 @@ void es_vars_declare(const char *path, uint8_t kind, uint8_t type, uint32_t ttl_
  */
 void es_vars_set_remote(const char *path, const char *value, bool stale);
 
-/** Build the list of `external.*` paths whose ttl elapsed. Returns the count. */
+/**
+ * @brief Ask for every `external.*` value on the next fetch, whatever the ttl.
+ *
+ * Call it as soon as the device has asked Charlie to change something (a `call`
+ * action): the state that answers the action then reaches the panel in one round
+ * trip instead of waiting for the variable's own ttl. The flag is cleared when
+ * the path is handed to the fetch task, so the ttl takes over again.
+ */
+void es_vars_invalidate_remote(void);
+
+/**
+ * Build the list of `external.*` paths that are due: those just invalidated by
+ * es_vars_invalidate_remote(), then those whose ttl elapsed. Returns the count.
+ */
 size_t es_vars_due_remote(const char **paths, size_t max);
+
+/**
+ * @brief Milliseconds until the next `external.*` value is due.
+ *
+ * `UINT32_MAX` when no remote variable has a ttl (nothing to refresh on its
+ * own). Used by the fetch task to wake for a live value (a timer countdown)
+ * instead of the revision interval.
+ */
+uint32_t es_vars_next_remote_due_ms(void);
 
 /** Format a variable value for display (applies precision for floats). */
 void es_vars_format(const char *path, uint8_t type, uint8_t precision, char *out, size_t size);

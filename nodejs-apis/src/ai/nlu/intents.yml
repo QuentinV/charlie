@@ -1,3 +1,14 @@
+# Intent matching: a trigger is compared with the START of the utterance.
+#
+# Two levels:
+#
+#   intents:                      always available.
+#   contexts.<name>.intents:      only while the skill owning <name> is active
+#                                 (resolved per turn by skills/index.ts).
+#
+# A context narrows what *extra* phrases mean; it never disables a global
+# intent, so "allume la lumière" keeps working while a recipe is on screen.
+# `slots:` and `synonyms:` below are shared by both levels.
 intents:
     greet:
         starts:
@@ -403,6 +414,26 @@ intents:
         slots:
             - text
 
+    # --- Cooking the dish (the library above is about finding/saving recipes) ---
+    # "cuisine le gratin dauphinois", "je commence la recette" — asking to cook is
+    # a command, so it stays global. The phrases that only make sense *while*
+    # cooking ("j'ai ajouté les oignons", "et ensuite ?") live in
+    # `contexts.cooking` below.
+    startCooking:
+        starts:
+            - cuisine le
+            - cuisine la
+            - cuisine les
+            - cuisine une
+            - je cuisine
+            - on cuisine
+            - commence la recette
+            - commencer la recette
+            - lance la recette
+            - demarre la recette
+        slots:
+            - text
+
     thanks:
         starts:
             - merci
@@ -449,6 +480,55 @@ intents:
             - vide ma memoire
             - oublie tout ce que tu sais
             - oublie tout ce que je t ai dit
+
+# Context-scoped intents: matchable only while the skill that owns the context
+# is active for the turn (`SkillContext.resolve()` in skills/index.ts). Keeping
+# them here is what stops "suivant" or "c'est fait" from meaning "advance the
+# recipe" when nobody is cooking.
+contexts:
+    cooking:
+        intents:
+            # "j'ai ajoute les oignons", "c'est fait", "etape suivante" — the
+            # cook narrates progress: remember it, start the step's timer and
+            # move the two panels on.
+            cookProgress:
+                starts:
+                    - j ai ajoute
+                    - j ai mis
+                    - j ai verse
+                    - j ai coupe
+                    - j ai melange
+                    - j ai termine
+                    - c est fait
+                    - c est bon
+                    - etape suivante
+                    - etape d apres
+                    - on passe a la suite
+                    - on passe a l etape
+                    - suivant
+                slots:
+                    - text
+
+            # "et ensuite ?", "on fait quoi maintenant ?", "ou on en est ?"
+            cookNext:
+                starts:
+                    - et ensuite
+                    - on fait quoi
+                    - c est quoi la suite
+                    - ou on en est
+                    - quelle etape
+                    - prochaine etape
+
+            # "j'ai fini", "c'est termine"
+            cookFinish:
+                starts:
+                    - j ai fini
+                    - c est termine
+                    - c est fini
+                    - on a fini
+                    - recette terminee
+                    - termine la recette
+                    - fin de la recette
 
 slots:
     plurial:

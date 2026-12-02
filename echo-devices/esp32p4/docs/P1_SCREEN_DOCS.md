@@ -23,8 +23,8 @@ hash changed, and renders it with LVGL.
 This keeps the device in charge of its own frame rate, makes the UI survive a
 Wi-Fi drop (the last bundle is cached in SPIFFS), and lets one page serve both
 panels because the layout is described as flex containers rather than fixed
-coordinates. The 10.1" DSI panel (800×1280) and the 3.5" SPI panel (480×320)
-reflow the same tree.
+coordinates. The 10.1" DSI panel (800×1280) and the 3.5" SPI panel (320×480, its
+native portrait orientation) reflow the same tree.
 
 HTML is only an *authoring* format. Charlie compiles it to the bundle with
 `cheerio` (`src/echo/ui/render.ts`); the device never parses HTML and never runs
@@ -35,16 +35,23 @@ round trip. Only `call` actions reach Charlie.
 
 All exchanges are plain HTTP against the Charlie API (default port 9300, the
 `echo_ha` server IP). The device identifies itself with the `X-Echo-Mac` header;
-v1 has no shared secret.
+v1 has no shared secret. Charlie mounts **every** REST route under `/api`
+(`defaultApiPath` in `src/swagger.ts`), so the device paths below all start with
+`/api/` — omitting it makes every poll a 404 and leaves the panels on the
+"waiting for UI" message.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/echo/:id/ui/rev` | Cheap poll: `{ rev, hash, pages }`. |
-| `GET` | `/echo/:id/ui` | The bundle. `ETag` = bundle hash; `304` when unchanged. |
-| `GET` | `/echo/:id/ui/vars?p=…` | Batch-resolve `external.*` variables. |
-| `POST` | `/echo/:id/ui/actions` | A `call` action: `{ action, params }`. |
-| `PUT` | `/echo/:id/ui` | Publish a bundle (JSON). |
-| `PUT` | `/echo/:id/ui/html` | Publish from HTML (compiled on Charlie). |
+| `GET` | `/api/echo/:id/ui/rev` | Cheap poll: `{ rev, hash, pages }`. |
+| `GET` | `/api/echo/:id/ui` | The bundle. `ETag` = bundle hash; `304` when unchanged. |
+| `GET` | `/api/echo/:id/ui/vars?p=…` | Batch-resolve `external.*` variables. |
+| `POST` | `/api/echo/:id/ui/actions` | A `call` action: `{ action, params }`. |
+| `PUT` | `/api/echo/:id/ui` | Publish a bundle (JSON). |
+| `PUT` | `/api/echo/:id/ui/html` | Publish from HTML (compiled on Charlie). |
+
+The four device-facing rows are in the auth allowlist (`src/auth/middleware.ts`):
+the firmware cannot carry a token, the same reason the OTA download is public.
+They are the only methods exempt — publishing a bundle stays authenticated.
 
 `:id` is the device id (the MAC without separators). The revision document is
 deliberately tiny so the device can poll it every 30 s without cost; the bundle
@@ -125,6 +132,28 @@ Widget types the device renders:
 | `toggle` | On/off switch bound to a value. |
 | `list` | Scrollable column list. |
 
+> **`button` does not render children.** The compiler accepts them, the firmware
+> ignores them (it creates the label and stops). A tappable card with a title and
+> a subtitle is a `row`/`col` carrying `on.tap` — any widget with a tap binding
+> is made clickable.
+
+> **There is no repeater.** A `list` is a scroll column of the widgets written in
+> the page; it does not iterate a variable. Anything list-shaped (recipes,
+> ingredients, one step per screen) is baked into the bundle at publish time.
+
+> **Text is capped.** A `text` renders into a 512-byte buffer and a `button`
+> label into 256 bytes (`echo_screen_render.cpp`), so long recipe sentences are
+> clipped by the author, and only Latin-1 glyphs exist in the fonts.
+
+> **Sizing is explicit on purpose.** A widget with no `data-w` is sized to its
+> **content** (the firmware applies `LV_SIZE_CONTENT`; LVGL's own default for a
+> plain object would be a 130x130 box that clips every wider label). A `100%`
+> child only resolves against a parent that has a definite size itself, so a
+> wrapper that must span the panel says `data-w="100%"` — inside a content-sized
+> wrapper the percentage collapses, which is how a 161 px clock ended up wrapped
+> onto two lines before the aux pages set the width everywhere. `data-grow` is
+> what shares space instead: a row splits its width, a column its height.
+
 Unknown widget types are rejected by the parser (a typo is a hard error, not a
 silently invisible widget).
 
@@ -148,15 +177,16 @@ Every widget accepts:
 
 ### Style
 
-Styles are optional and sparse; anything absent keeps the LVGL default.
+Styles are optional and sparse. An absent `w`/`h` means **content**; every other
+absent key keeps the firmware's own default.
 
 | Key | Meaning |
 | --- | --- |
 | `flex` | `row` or `column`. |
 | `gap` | Gap between children, px (`0..200`). |
 | `pad`, `padX`, `padY` | Padding, px (`0..200`). |
-| `grow` | `0` or `1`: fill the parent's free space. |
-| `w`, `h` | Pixels, or `"50%"`-style percentage, or `"content"`. |
+| `grow` | `0` or `1`: share the parent's main axis (a row's width, a column's height) with the siblings that grow too. |
+| `w`, `h` | Pixels, a `"50%"`-style percentage, or `"content"` (also what an absent key means). A percentage needs a parent with a definite size. |
 | `bg`, `color` | `#RRGGBB`, `#RRGGBBAA`, or a `theme.*` token. |
 | `border` | `{ "w": 0..20, "color": <paint> }`. |
 | `radius` | Corner radius, px (`0..200`) or a theme token. |
@@ -169,6 +199,8 @@ Styles are optional and sparse; anything absent keeps the LVGL default.
 
 A paint is either a literal colour or a theme token. The theme tokens are the
 only indirection the device resolves at parse time; unknown tokens are an error.
+That applies to `bg`, `color` and `border.color` — `radius` is parsed as a
+**number**, so a `theme.radius` string there is silently read as 0.
 
 ### Text templates
 
@@ -199,7 +231,8 @@ Variables are declared in the bundle so the device knows how to resolve them:
   its TTL elapses. Nothing is polled over the network.
 * `kind: "remote"` — `external.*`. Charlie resolves it. The device batches the due
   paths into one `GET /ui/vars?p=…` request and caches the answers for `ttl` ms.
-  A failed fetch backs off 1 s → 30 s and dims the value until it is fresh again.
+  A failed fetch marks every `external.*` value stale and retries on the next wake;
+  the fetch loop never runs faster than `CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS`.
 
 Path grammar: `^(core|external)(\.[A-Za-z0-9_-]+)+$`. A variable referenced by a
 template, a `setVar`, a `toggleVar` or an `if` condition must be declared. The
@@ -209,6 +242,41 @@ directly, declare them yourself.
 `type` is `string`, `int`, `float` or `bool`. It only affects how a float is
 formatted for display (`precision`); every value is already text by the time it
 reaches LVGL.
+
+The getters the firmware registers itself (`echo_screen_vars.cpp`):
+
+| Path | Value |
+| --- | --- |
+| `core.time.hhmm` | `11:42` |
+| `core.time.hhmmss` | `11:42:07` |
+| `core.time.date` | `samedi 30 novembre` |
+| `core.net.online` | `1` / `0` |
+| `core.sensors.temperature` | `21.4` |
+| `core.sensors.humidity` | `48.2` |
+| `core.display.main` | `800x1280` |
+| `core.display.aux` | `320x480` |
+
+They are declared without a ttl: the UI task re-reads each one on every iteration
+and refreshes a bound widget only when the text changed, so a clock ticks without
+a publish. The three clock values are empty until SNTP has set the clock, so a
+panel never reads `01:00` on a fresh boot.
+
+### How a refresh reaches the panel
+
+A value written from another task (an HTTP answer, an action) only raises that
+variable's `dirty` flag; `es_vars_tick()` drains the flags on the UI task, inside
+the LVGL lock. **One flag per variable — not one pending path for the whole store —
+is what lets a batch through**: `es_vars_set_remote()` runs once per value of a
+`GET /ui/vars` answer, so a single slot kept only the last value of the batch and
+left the other widgets on a stale string until their value happened to move again.
+The tick then re-renders only what a panel is showing, and a page that comes back
+on screen re-applies its own bindings (`show_page()`), so a value that moved while
+its page was hidden is right the moment the page appears.
+
+A `call` action invalidates every `external.*` value
+(`es_vars_invalidate_remote()`) right before the fetch task is woken, so the state
+that answers an action — the step that just advanced — lands in the same round
+trip instead of after the variable's ttl.
 
 ## 6. Events and actions
 
@@ -258,11 +326,15 @@ Conditions are `{ "path": "…", "op": "==" | "!=" | ">" | "<" | ">=" | "<=" | "
 
 ### Fetch and cache
 
-`echo_screen` runs one HTTP task. It polls `GET /ui/rev` every 30 s (or sooner
-when an action says `reload`), compares the returned `rev` with the one it is
-rendering, and downloads `GET /ui` only when it changed. The bundle is written to
-SPIFFS in an A/B pair (`/storage/ui/bundle.json` and `.prev`) so a failed update
-never leaves the device without a UI.
+`echo_screen` runs one HTTP task. It polls `GET /api/echo/<id>/ui/rev` every 30 s
+(or sooner when an action says `reload`), compares the returned `rev` with the one
+it is rendering, and downloads `GET /api/echo/<id>/ui` only when it changed. The
+bundle is written to SPIFFS in an A/B pair (`/storage/ui/bundle.json` and
+`.prev`) so a failed update never leaves the device without a UI.
+
+The task logs the URL it polls (`es_fetch: polling http://…`) once per boot and a
+warning for any non-200 answer, so a wrong port, a wrong path or a 401 is visible
+in the console instead of only producing the "waiting for UI" message.
 
 On boot the cached bundle is parsed and rendered *before* Wi-Fi is up. Only when
 there is no cache at all do both panels show the "Waiting for UI from Charlie"
@@ -276,6 +348,36 @@ gestures do the same without a bound action:
 * swipe left / right — next / previous page for that panel;
 * swipe up / down — scroll the page;
 * PAJ7620 forward / backward — enter / back.
+
+### Which events actually run
+
+The parser accepts `enter`, `leave`, `var` and `interval`, but the renderer only
+executes **widget `tap` / `longPress`** and **page `gesture`** — the other event
+sources are recorded and never fired. A template must therefore not depend on
+"when this variable changes, show that widget": bind the text (`{{path}}`), which
+does refresh, and put anything else behind a tap.
+
+### Live variables and the fetch loop
+
+The fetch task wakes for whichever comes first: the revision interval
+(`CONFIG_ECHO_SCREEN_POLL_INTERVAL_S`, 30 s) or the earliest due `external.*`
+ttl, floored by `CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS` (1 s). A page that
+binds a variable with `ttl: 2000` therefore ticks every two seconds without
+downloading anything.
+
+### Publish notification
+
+A new bundle is normally picked up on the next revision poll. To make a tap or a
+spoken step change instant, Charlie sends a one-line WebSocket command when it
+publishes:
+
+```json
+{ "c": "uiReload" }
+```
+
+`echo_ha` turns it into `ECHO_EVT_UI_RELOAD`, `echo_screen` wakes its fetch task
+and the new revision is downloaded immediately. The command carries no data and
+is safe to ignore (old firmware logs it as unknown).
 
 ### Rendering
 
@@ -349,9 +451,9 @@ Charlie. The device never parses HTML.
 * Theme and variable overrides: `<meta name="ui-theme" content='{"bg":"#101418"}'>`
   and repeated `<meta name="ui-var" data-path="core.x" data-kind="local">`.
 
-Publish with `PUT /echo/:id/ui/html` (body: the markup, or
+Publish with `PUT /api/echo/:id/ui/html` (body: the markup, or
 `{html, theme?, vars?, defaults?, generatedAt?}`). Publishing JSON directly still
-works with `PUT /echo/:id/ui`.
+works with `PUT /api/echo/:id/ui`.
 
 ## 11. Keeping the two sides in sync
 
@@ -374,14 +476,102 @@ limit changes, update `UI_LIMITS` in `schema.ts` and `ES_MAX_*` in
 
 | Symptom | Likely cause |
 | --- | --- |
-| Panels show "Waiting for UI from Charlie" | No cached bundle and no Wi-Fi/Charlie reachability. Check the `es_fetch` log lines and the `X-Echo-Mac` header. |
+| Panels show "Waiting for UI from Charlie" | No cached bundle and no Wi-Fi/Charlie reachability. Check the `es_fetch` log lines: the first poll prints the URL, and a non-200 prints `rev poll: HTTP <code>`. A **404** there means the path/port is wrong (`/api/echo/…` on 9300), a **401** means `auth.enabled` is on and the device route is not in the allowlist (`src/auth/middleware.ts`). |
 | Bundle rejected, previous UI still shown | A limit in §8 exceeded, an unknown widget type, or an undeclared variable. The parser logs the reason at `es_bundle`. |
 | Values stuck at "{{…}}" | The variable is not declared in `vars`, or its getter was never registered. |
-| Remote values dimmed | Charlie could not be reached; the device keeps the last value and backs off 1→30 s. |
+| Remote values frozen | Charlie could not be reached: the device keeps the last value and retries about once a second until an answer arrives. (The store records a `stale` flag but nothing dims a stale value yet — see `TODO.md`.) |
 | Text renders as boxes | A font size outside 12/16/20/28/40/56, or a glyph outside Latin-1. |
+| A label is clipped, a button is a small square | The widget has no width of its own, so it is sized to its content — and a `100%` child of a content-sized wrapper collapses. Give the wrapper `data-w="100%"` (see the sizing note in §4). |
+| Touches land somewhere else | The controller reports in **its own** coordinate space, which the module vendor configures and which need not match the panel: on this 10.1" module a bottom-left tap reads `(245,1045)` and a top-right one `(789,14)`, not `(0,1279)`/`(799,0)`, so the raw space is offset *and* compressed inside the display. The driver maps it explicitly (`echo_display_touch.cpp`); the boot log's `touch map:` line says which axis order and which calibration are in use, and `touch calibration:` prints the raw readings for the display's corners. Re-measure for another batch by tapping the four corners and reading `contact … raw=(x,y)`, then set `CONFIG_ECHO_DISPLAY_TOUCH_CAL_*`. A raw value the space cannot produce is **dropped, not clamped** — a clamped coordinate is a press on a widget nobody touched. |
+| A tap does nothing at all | In the order worth checking: (1) **the touch never reached the tree** — publish the probe page with `ECHO_UI_PROBE=1` (see §12.1) and look for `tap on widget "probe-br"`: five 800x250 targets make a miss a physical impossibility, and a missing line narrows it to the mapping or the driver; (2) the widget is not where it looks (see the sizing note in §4, and the row above); (3) the press drifted past `CONFIG_LV_INDEV_DEF_SCROLL_LIMIT` (25 px) and a scrollable ancestor took it: LVGL sends `LV_EVENT_RELEASED` but only sends `LV_EVENT_CLICKED` when no scroll object engaged, so the tap vanishes with nothing on screen to show for it. The renderer clears `LV_OBJ_FLAG_SCROLLABLE` on every node **and on the page screen**, so only `list`/`scroll` (or a page that asks for `data-scroll`) can steal a tap. Read the log: `es_render` prints `press`/`release` on a bound widget and `tap on widget "id" (n actions)` when a chain runs — press + release without a tap line is a swallowed tap, no press at all is a touch that never arrived. |
+| A tap's action has no effect | `es_fetch` logs `action "x" refused: {ok:false…}` (the server answers 200 with an error payload) and the server logs `[ui] action x failed in N ms`. |
+
+### 12.1 The tap probe
+
+A touch that lands where no widget is produces **no log line at all**, so from the
+outside "the button does not react" and "the touch never arrived" look identical —
+which is how a mis-mapped touch controller stayed invisible for weeks.
+
+`ECHO_UI_PROBE=1` (read in `src/echo/cook/publish.ts`) publishes a diagnostic page
+as the **main panel's default page**, so reaching it needs no tap either. It holds
+five 800x250 targets, ids `probe-tl`, `probe-tr`, `probe-mid`, `probe-bl`,
+`probe-br`, each with a harmless `reload` action: the device logs
+`tap on widget "probe-br" (1 actions)`, which says exactly which part of the panel
+was reachable. Unset the variable and republish to restore the kitchen UI.
 
 The JSON example in `docs/ui-bundle.example.json` is a complete, valid bundle; the
 device's parser accepts it as-is.
+
+## 13. The Echo-Cook template (reference UI)
+
+Charlie owns the template that fills a kitchen: `echo-cook/1`
+(`nodejs-apis/src/echo/ui/templates/cook.ts`). It is not a static bundle — it is
+compiled from the household's state on every publish.
+
+### Pages
+
+| Page | Panel | Content |
+| --- | --- | --- |
+| `home` | main | clock, "recette en cours", the live timers, the way in |
+| `recipes` | main | the 12 most recent recipes; tapping one calls `cook.open` |
+| `cook-01`…`cook-NN` | main | one screen per step: progress, the step, "ensuite :", the step's timer, Précédent/Suivant/Terminer |
+| `timers` | main | the live timers, `+5`/`+10 min`, cancel next/all |
+| `finished` | main | the recap: total time, per-step time, timers used, what the cook said, `Aux courses` / `Refaire` / `Accueil` |
+| `ingredients` | aux | the ingredient lines (16 px, one per line, wrapping) |
+| `aux-done` | aux | headline of the recap |
+| `aux-idle` | aux | clock (`h1`, 56 px) + date (16 px) centred, recipe and timers stacked under a rule |
+
+A recipe is capped at **24 step pages** (the contract allows 32 pages and the
+template owns seven fixed ones); the tail of a longer recipe is merged into the
+last screen rather than dropped.
+
+### Live variables
+
+| Path | ttl | Value |
+| --- | --- | --- |
+| `external.timers.summary` | 2000 | `Pates 4:32 · Four 12:10` |
+| `external.timers.lines` | 2000 | the same, one timer per line |
+| `external.timers.count` | 2000 | number of live timers |
+| `external.cook.title` | 5000 | the recipe on screen, or "Aucune recette en cours" |
+| `external.cook.progress` | 5000 | `2/6` |
+
+They are resolved by `echo/ui/vars.ts` (timers from `skills/timers`, the recipe
+from the device's cooking session) and sent as ready-to-print text: the panel
+does no arithmetic and no formatting.
+
+### Actions
+
+| Action | Effect |
+| --- | --- |
+| `cook.open {id}` | start the session on a stored recipe and republish |
+| `cook.sync {index}` | remember the step a tap moved to (no publish) |
+| `cook.goto {index}` | move the session and republish (voice / REST) |
+| `cook.timer {ms,label}` | start a kitchen timer (also recorded in the recap) |
+| `cook.cancelTimer {slot}` | cancel the `slot`-th timer (`-1` = all, soonest first) |
+| `cook.note {text}` | remember what the cook said |
+| `cook.finish` | stamp the end and publish the recap |
+| `cook.close` | drop the session and publish the idle UI |
+| `cook.refresh` | re-read the library and republish |
+| `cook.addToShopping {id}` | run the recipe's `add-to-shopping` action |
+
+### Voice
+
+`startCooking`, `cookProgress`, `cookNext` and `cookFinish` are tier-1 intents
+(`ai/nlu/intents.yml`, `tools/actions/impl/cook.ts`). "J'ai ajoute les oignons"
+names the step's timer, advances the session, republishes and says what comes
+next; "j'ai fini" publishes the recap. Any other question falls through to the
+LLM, whose system prompt is enriched with the recipe and the current step while a
+session is live (`echo/cook/session.ts#renderSessionContext`).
+
+### When a bundle is published
+
+* a device reports its `versions` on connect (first paint, and after any reboot);
+* `cook.open` / `cook.goto` / `cook.finish` / `cook.close` / `cook.refresh`;
+* the `Rafraichir` button on the recipes page.
+
+The library page is baked, so a recipe imported from the web app appears after
+one of those (or through `POST /api/cook/:mac/open`, `DELETE /api/cook/:mac`,
+which republish too).
 
 
 

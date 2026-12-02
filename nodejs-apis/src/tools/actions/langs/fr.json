@@ -3,6 +3,18 @@
     "confirm": {
         "response": "Très bien."
     },
+    "cook": {
+        "noSession": "Aucune recette en cours. Choisis une recette sur l'écran ou dis-moi laquelle cuisiner.",
+        "noDevice": "Je ne sais pas quel echo utilise la cuisine pour le moment.",
+        "unknownRecipe": "Je n'ai pas de recette « %{query} » dans la bibliothèque. Cherche-la d'abord dans l'onglet Recettes.",
+        "started": "C'est parti pour « %{title} ». Étape 1 : %{step}",
+        "startedNoSteps": "C'est parti pour « %{title} », mais je n'ai pas ses étapes.",
+        "step": "Étape %{index} sur %{total} : %{step} Ensuite : %{next}",
+        "lastStep": "Étape %{index} sur %{total}, la dernière : %{step}",
+        "withTimer": "C'est noté, j'ai lancé un minuteur de %{duration} pour %{label}.",
+        "notedAhead": "C'est noté pour %{text}, on y reviendra.",
+        "finished": "Bon appétit ! « %{title} » en %{duration}. L'écran affiche le récapitulatif."
+    },
     "deny": {
         "response": "D'accord, on laisse tomber."
     },

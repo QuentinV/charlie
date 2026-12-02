@@ -10,6 +10,14 @@
  * Contract: charlie/nodejs-apis/src/echo/ui/schema.ts (mirrored in
  * echo_screen_schema.h). Until a bundle arrives the panels keep showing the
  * "Waiting for UI from Charlie" message painted by echo_ui.
+ *
+ * Routes (Charlie mounts its REST API under `/api`, see
+ * nodejs-apis/src/swagger.ts), `<id>` being the dashed MAC:
+ *
+ *   GET  /api/echo/<id>/ui/rev      revision poll (every 30 s)
+ *   GET  /api/echo/<id>/ui          the bundle (ETag = its hash)
+ *   GET  /api/echo/<id>/ui/vars     `external.*` values, batched
+ *   POST /api/echo/<id>/ui/actions  `call` actions, the only inbound traffic
  */
 #pragma once
 

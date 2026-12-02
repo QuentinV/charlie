@@ -61,10 +61,11 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_DISPLAY_SPI_ENABLED` | 3.5" SPI panel (ST7796/ILI9488) = `ECHO_DISPLAY_AUX` | `y` | `echo_display_spi_*` stubs return `NOT_SUPPORTED`/`false`; `aux` down |
 | `CONFIG_ECHO_DISPLAY_SPI_BL_GPIO` | 3.5" SPI panel backlight GPIO | `27` | `-1` = BL pin tied to 3V3: the panel still runs but the GPIO is never driven |
 | `CONFIG_ECHO_DISPLAY_TOUCH_ENABLED` | Touch on the 10.1" (GT911/GT9271) | `y` | touch task not started; no `ECHO_EVT_GESTURE`, no LVGL pointer indev |
+| `CONFIG_ECHO_DISPLAY_TOUCH_CAL_X_MIN` … `_Y_MAX` | Touch calibration: the raw readings for the display's top-left and bottom-right corners | `245`/`14` and `789`/`1045` (measured on this module) | all four at `0` = fall back to the range the controller announces at boot, and with no range either, 1:1 (raw units as pixels) |
 | `CONFIG_ECHO_POWER_ENABLED` | Panel idle-sleep policy (`echo_power`) | `y` | both backlights are left as `echo_display` set them (both lit) |
 | `CONFIG_ECHO_POWER_MAIN_IDLE_MS` | 10.1" panel idle sleep before its backlight goes off | `1800000` (30 min) | `0` = the 10.1" panel never sleeps |
 | `CONFIG_ECHO_POWER_AUX_ENABLED` | Drive the 3.5" panel backlight from this policy | `y` | the 3.5" backlight is left as `echo_display` set it |
-| `CONFIG_ECHO_POWER_AUX_IDLE_MS` | 3.5" panel idle sleep once a template lit it | `1800000` (30 min) | `0` = stay lit while the template targets it |
+| `CONFIG_ECHO_POWER_AUX_IDLE_MS` | 3.5" panel idle sleep once a template lit it | `0` (stay lit while a page is showing: it is the kitchen clock) | `1800000` (30 min idle before its backlight goes off) |
 | `CONFIG_ECHO_WIFI_ENABLED` | Hosted Wi-Fi station (P4 → C6 over SDIO) | `y` | `echo_wifi_connect()` not called; skips the hosted `esp_wifi_init()` RPC wait |
 | `CONFIG_ECHO_WIFI_CONFIG_AP_ENABLED` | Setup SoftAP ("configuration mode") when unprovisioned/unreachable | `y` | `echo_wifi` never falls back to a SoftAP; an empty SSID just logs and stays offline |
 | `CONFIG_ECHO_WIFI_CONFIG_AP_SSID` | Setup SoftAP name | `"EchoCook-Setup"` | — |
@@ -172,6 +173,42 @@ The 10.1" shows the slate boot screen, then the recipe screen.
   baseline with `git checkout -- sdkconfig.esp32-p4-evboard`.
 * Every module change triggers a full CMake reconfigure; the first build after a
   toggle is slower than an incremental one.
+
+## Touch calibration (10.1")
+
+The GT911 reports in the coordinate space the module vendor configured, and on this
+10.1" module that space is **offset and compressed inside the panel**: a tap on the
+display's bottom-left corner reads `(245,1045)` and one on the top-right reads
+`(789,14)`, instead of `(0,1279)`/`(799,0)`. Handed to LVGL unmapped, every touch
+lands tens to hundreds of pixels from the finger — a button that looks right and
+never reacts — and an out-of-range tap used to be clamped onto the panel corner,
+i.e. a press on a widget nobody touched.
+
+The four `CONFIG_ECHO_DISPLAY_TOUCH_CAL_*` values are exactly those two readings,
+which is what lets the driver map raw units to pixels (`echo_display_touch.cpp`).
+With all four at `0` it falls back to the range the controller announces at boot,
+and with no range either to 1:1. The decision is logged at boot:
+
+```
+echo_touch: controller 0x5D: id="911" …, range x<=1280 y<=1280, panel 800x1280
+echo_touch: touch map: keep the axes; calibrated corners; controller x<=1280 y<=1280; display 800x1280
+echo_touch: touch calibration: raw x 245..789 y 14..1045 equals the display's corners
+```
+
+To re-measure for another panel or batch, tap the four corners and read the
+per-contact line (`contact status=… raw=(x,y) mapped=(x,y)`): `X_MIN`/`Y_MIN` come
+from the top-left tap, `X_MAX`/`Y_MAX` from the bottom-right one.
+`CONFIG_ECHO_DISPLAY_TOUCH_SWAP_XY` forces a 90-degree axis swap for a batch the
+automatic detection (it compares the announced range with the panel) gets wrong;
+`MIRROR_X`/`MIRROR_Y` flip the mapped position. Raw values the space cannot produce
+are **dropped rather than clamped** — a clamped coordinate is a press on the wrong
+widget.
+
+`ECHO_UI_PROBE=1` on the Charlie server publishes a diagnostic page of five
+800x250 targets as the main panel's default page; each logs
+`tap on widget "probe-…"` when it is hit, which is the fastest way to tell "the
+touch never reached the tree" from "the widget is not where it looks"
+(see `docs/P1_SCREEN_DOCS.md`, §12.1).
 
 ## Build notes
 

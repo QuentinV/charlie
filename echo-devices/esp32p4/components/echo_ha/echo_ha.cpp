@@ -342,6 +342,12 @@ void handle_command(const char *json, size_t len)
         ESP_LOGI(TAG, "updateDisplays ignored (device pulls its UI)");
     } else if (strcmp(name, ECHO_HA_CMD_GET_VERSIONS) == 0) {
         echo_ha_send_versions();
+    } else if (strcmp(name, ECHO_HA_CMD_UI_RELOAD) == 0) {
+        /* Charlie published a new bundle: wake the fetch task now instead of
+         * waiting for the next revision poll. The bundle itself still travels
+         * over HTTP. */
+        ESP_LOGI(TAG, "UI reload requested");
+        echo_event_bus_post_simple(ECHO_EVT_UI_RELOAD);
     } else if (strcmp(name, ECHO_HA_CMD_OTA) == 0) {
         /* The download/flash itself lives in echo_ota, which owns the HTTP client
          * and the OTA partitions. Forward the request on the event bus so this

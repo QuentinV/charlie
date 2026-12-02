@@ -232,15 +232,29 @@ CONFIG_ECHO_WAKEWORD_TEST_ENGINE=y
 # a noisy room, lower it if quiet speech is missed.
 CONFIG_ECHO_WAKEWORD_TEST_RMS=6000
 
+# --- Touch (LVGL indev) ---------------------------------------------------------
+# Distance the pointer must travel before LVGL treats a press as a scroll. The
+# capacitive panels report raw, jittery positions, and while a scroll is in
+# progress LVGL never delivers a click on release, so with the 10 px default a
+# tap that drifts a few pixels (recipe cards, buttons) was silently swallowed.
+# A deliberate drag on the 10.1" panel moves far more than this.
+CONFIG_LV_INDEV_DEF_SCROLL_LIMIT=25
+
 # --- Panel power policy (echo_power) -------------------------------------------
 # Owns both backlights. The 10.1" main panel wakes on a wake word, a touch or an
 # air gesture (PAJ7620U2 WAVE/FORWARD = the proximity trigger) and sleeps after
-# 30 minutes without one. The 3.5" aux panel stays dark unless the active UI
-# template targets it. 1800000 ms = 30 min; set 0 to keep a panel lit forever.
+# 30 minutes without one.
+#
+# The 3.5" aux panel is the kitchen clock: the echo-cook template always targets
+# it (aux-idle = the time, the date, the running timers), so it is configured to
+# stay lit for as long as a page is showing: 0 = template-gated only, no idle
+# timeout. It still comes up dark on boot, until the first bundle lands, and goes
+# dark again if a template stops targeting it. Put 1800000 back here to sleep it
+# 30 minutes after the last touch.
 CONFIG_ECHO_POWER_ENABLED=y
 CONFIG_ECHO_POWER_MAIN_IDLE_MS=1800000
 CONFIG_ECHO_POWER_AUX_ENABLED=y
-CONFIG_ECHO_POWER_AUX_IDLE_MS=1800000
+CONFIG_ECHO_POWER_AUX_IDLE_MS=0
 
 # --- Boot status screen (echo_status) -----------------------------------------
 # Paints a diagnostic page (RAM/PSRAM, Wi-Fi, time, sensors, panels, audio) on
