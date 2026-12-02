@@ -28,6 +28,136 @@ The rest of this document produces that keyword spotter as an int8 TFLite model.
 
 ---
 
+## 0.5 Phase 1 — French, TTS-only, scripted pipeline (start here)
+
+Phase 1 trains the wake word with **TTS-only positives** (no real device recordings yet)
+so the whole loop can be exercised and iterated quickly. The accepted phrases are all
+mapped to the **single positive class** (binary model — the device fires on any of them):
+
+* `dis charlie` / `salut charlie` / `ok charlie` (plus phonetic spellings)
+
+Everything is committed as a **scripted, headless, resumable pipeline** run on the
+Linux + Docker + NVIDIA host via the `wakeword/` Makefile:
+
+```bash
+cd wakeword                # pipeline lives here (or: make -C wakeword ...)
+make image                 # build kws:cu128 (CUDA 12.8, TF 2.18, microWakeWord, fr voices)
+make all                   # fetch -> french-negatives -> background -> positives -> augment -> train(+export)
+```
+
+| Stage | Target | What it does |
+| --- | --- | --- |
+| Negatives (EN/noise) | `make fetch` | downloads the canonical microWakeWord feature sets (speech / no-speech / dinner-party) into `data/negative_features/` |
+| Negatives (FR) | `make french-negatives` | downloads French speech (MLS / VoxPopuli / FLEURS) as 16 kHz WAVs into `data/french_speech/` |
+| Background | `make background` | ambient noise + room impulse responses (MUSAN, openSLR28; ESC-50 opt-in) into `data/background/` + `data/rir/` |
+| Positives | `make positives` | Piper TTS for the 3 phrases × every French voice × 5 speeds |
+| Augment | `make augment` | volume + RIR + 16 kHz resample (piper `augment`) |
+| Features | part of `make train` | builds positive spectrogram mmap features with microWakeWord's audio pipeline |
+| Train | `make train` | `microwakeword.model_train_eval` (mixednet), quantize + convert to streaming |
+| Export | part of `make train` | copies the tflite to `runs/hey_charlie.tflite` |
+
+Files:
+
+```
+wakeword/Dockerfile                         training image (+ French voices, espeak-ng)
+wakeword/Makefile                           pipeline targets (run: make -C wakeword ...)
+wakeword/config/build_training_config.py    builds runs/training_parameters.yaml
+wakeword/scripts/lib.sh                     shared shell helpers
+wakeword/scripts/fetch_negatives.sh         canonical EN/noise negative feature sets
+wakeword/scripts/fetch_french_negatives.py  French speech negatives (MLS/VoxPopuli/FLEURS)
+wakeword/scripts/fetch_background.sh        ambient background + RIRs (MUSAN/openSLR28)
+wakeword/scripts/generate_positives.sh      French TTS positives
+wakeword/scripts/augment_positives.sh       positive augmentation pre-pass
+wakeword/scripts/prepare_features.py        spectrogram feature sets (positives + FR negatives)
+wakeword/scripts/run_pipeline.sh            features -> config -> train -> export
+```
+
+Tunables (env or `Makefile` vars): `POS_PER_TEXT_VOICE` (default 500),
+`POS_SAMPLES` (feature budget, default 30000), `HOLDOUT_VOICE` (default `mls`),
+`TRAIN_DIR`, `MODEL_NAME`.
+
+### Quality levers in the TTS-only phase
+
+Synthetic-only models lose real-world recall, so the pipeline leans hard on:
+
+* **Speaker diversity** — every French Piper voice, five speaking speeds, phonetic
+  spelling variants.
+* **Aggressive augmentation** (see `prepare_features.py`) — pitch shift, 7-band EQ,
+  distortion, band-stop, colour noise, background noise (−10..10 dB SNR), gain
+  transitions and room impulse responses (piper's bundled RIRs, or your own in
+  `data/rir/`).
+* **Strong, real negatives** — the canonical sets plus (optionally) your own French
+  TV/radio/kitchen audio in `data/background/`.
+* **Weighting** — `positive_weight` 2×, negatives 5–10× (see `build_training_config.py`).
+
+### French negatives
+
+microWakeWord only ships **English / noise** pregenerated feature sets, so French
+negatives are fetched as raw audio (`make french-negatives`) and turned into features by
+`prepare_features.py` (`data/features/french_speech/`). This matters more than the
+English sets: because the wake phrase is French, the riskiest false-accepts are French
+words and speech (homophones of `dis` / `salut` / `charlie`).
+
+| Corpus | HF repo / config | License | Budget (default) |
+| --- | --- | --- | --- |
+| MLS French | `facebook/multilingual_librispeech` / `french` | CC-BY-4.0 | 20 h |
+| VoxPopuli fr | `facebook/voxpopuli` / `fr` | CC0-1.0 | 10 h |
+| FLEURS fr | `google/fleurs` / `fr_fr` | CC-BY-4.0 | 0.5 h (held-out eval) |
+
+Budgets are set with `--mls-hours` / `--voxpopuli-hours` / `--fleurs-hours`
+(`fetch_french_negatives.py`); the corpus is streamed and subsampled, so a full MLS
+(≈1,076 h) is never downloaded. Licenses and attribution are written to
+`data/french_speech/ATTRIBUTION.md`. Common Voice is intentionally **not** used: since
+October 2025 it is distributed only via Mozilla Data Collective.
+
+### Background audio
+
+`make background` populates the augmentation inputs that `prepare_features.py` feeds to
+`Augmentation` (`background_paths` + `impulse_paths`). Without it the augmenter logs
+"background mixing off" and only applies EQ / colour noise / gain.
+
+| Source | Fetch | Target | License |
+| --- | --- | --- | --- |
+| MUSAN (SLR17) | `noise/` + `music/` only (the ~11 GB `speech/` part is skipped) | `data/background/musan/` | CC-BY 4.0 |
+| openSLR28 | real + simulated RIRs, point-source noise | `data/rir/`, `data/background/rirs_noises/` | Apache 2.0 |
+| ESC-50 | household / kitchen sounds | `data/background/esc50/` | CC-BY-NC — opt-in (`INCLUDE_ESC50=1`) |
+
+`prepare_features.py` needs no change — it auto-detects `data/background` and `data/rir`. Real
+French **TV/radio** audio is copyrighted and cannot be shipped; record your own clips into
+`data/background/` if you need that acoustic domain.
+
+### Config schema
+
+`build_training_config.py` is the single source of truth for `training_parameters.yaml`.
+Its `features` list maps onto microWakeWord's `FeatureHandler`:
+
+```yaml
+features:
+  - {type: mmap, features_dir: .../positives,            sampling_weight: 2.0,  penalty_weight: 1.0, truth: true,  truncation_strategy: truncate_start}
+  - {type: mmap, features_dir: .../speech_background,    sampling_weight: 10.0, penalty_weight: 1.0, truth: false, truncation_strategy: random}
+  - {type: mmap, features_dir: .../no_speech_background, sampling_weight: 10.0, penalty_weight: 1.0, truth: false, truncation_strategy: random}
+```
+
+The schema tracks the installed microWakeWord version. Validate it before training:
+
+```bash
+make check-config          # imports FeatureHandler and confirms the config is accepted
+```
+
+If it fails, align the schema in `build_training_config.py` with
+`/opt/microWakeWord/notebooks/basic_training_notebook.ipynb` (that notebook is the
+authoritative reference for the current config format).
+
+### Evaluation and the honest ceiling
+
+* **False-accepts per hour (FAPH)** are trustworthy now: measured on **real** negative
+  audio (the dinner-party / diPCo sets). Gate: ≤ 0.5 FAPH.
+* **Recall is optimistic**: it is measured on held-out **TTS** clips only. A true ≥ 92 %
+  recall gate needs ~200 **real P4 recordings** — that is **Phase 2**. Expect a real-world
+  recall drop of 20–40 points versus TTS validation.
+
+---
+
 ## 1. Reality check before you start
 
 * **"Hey Charlie" must be requested as one phrase.** The model is trained per phrase, not per word.
@@ -81,48 +211,15 @@ device driver", step 3 was skipped or Docker was not restarted.
 
 ### 2.2 Training image
 
-Build the image once and reuse it for every experiment. Keep the Dockerfile in the repo so the
-toolchain is pinned and reproducible — `docker/kws/Dockerfile`:
-
-```dockerfile
-FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04
-
-ENV DEBIAN_FRONTEND=noninteractive \
-    PIP_NO_CACHE_DIR=1 \
-    PYTHONUNBUFFERED=1
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3.12 python3.12-venv python3-pip \
-        build-essential git curl ffmpeg libsndfile1 sox \
-        libgl1 libglib2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
-
-# PyTorch for Blackwell: sm_120 kernels only exist in the cu128 wheels
-RUN python3.12 -m venv /opt/venv
-ENV PATH=/opt/venv/bin:$PATH
-RUN pip install --upgrade pip \
- && pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-
-# TensorFlow 2.18+ ships CUDA 12.x builds; the and-cuda extra bundles cuDNN 9
-RUN pip install "tensorflow[and-cuda]==2.18.*"
-
-# microWakeWord: streaming KWS pipeline used by ESPHome voice satellites.
-# Targets ESP32-S3 TFLite Micro int8; the model format is portable to ESP32-P4.
-RUN git clone https://github.com/kahrendt/microWakeWord.git /opt/microWakeWord \
- && pip install -r /opt/microWakeWord/requirements.txt
-
-WORKDIR /work
-
-# Fail the build early if the GPU stack is broken at import time
-RUN python -c "import torch; print('torch', torch.__version__)" \
- && python -c "import tensorflow as tf; print('tf', tf.__version__)"
-```
-
-The real file is committed at `docker/kws/Dockerfile` in this repo — use it, do not retype it.
+Build the image once and reuse it for every experiment. The pinned, reproducible Dockerfile
+lives at `wakeword/Dockerfile` (it also bakes in the French Piper voices and `espeak-ng`) — use
+it, do not retype it:
 
 ```bash
-docker build -t kws:cu128 -f docker/kws/Dockerfile .
+docker build -t kws:cu128 wakeword      # context = wakeword/ (no firmware tree sent)
 ```
+
+Or simply `make -C wakeword image`.
 
 Baking the training repo into the image means the container needs no network at training time and
 a rerun months later uses the same microWakeWord commit. `data/` and `runs/` are gitignored: the
@@ -134,13 +231,11 @@ Datasets and trained models live on the host and are bind-mounted in. The contai
 disposable; the artefacts are not.
 
 ```bash
-mkdir -p data runs
+cd wakeword
 
 docker run --rm -it --gpus all --shm-size=4g \
   -p 127.0.0.1:8888:8888 \
-  -v "$PWD/data:/work/data" \
-  -v "$PWD/runs:/work/runs" \
-  -v "$PWD/docs:/work/docs:ro" \
+  -v "$PWD:/work" \
   kws:cu128 bash
 ```
 
@@ -174,11 +269,10 @@ Retyping that `docker run` every session invites typos (especially `--shm-size`)
 `~/.bashrc`:
 
 ```bash
-alias kws='docker run --rm -it --gpus all --shm-size=4g -p 127.0.0.1:8888:8888 \
-  -v "$PWD/data:/work/data" -v "$PWD/runs:/work/runs" -v "$PWD/docs:/work/docs:ro" kws:cu128'
+alias kws='docker run --rm -it --gpus all --shm-size=4g -p 127.0.0.1:8888:8888 -v "$PWD:/work" kws:cu128'
 ```
 
-Then, from the repo root: `kws bash`, or `kws python /opt/microWakeWord/train.py ...`.
+Then, from `wakeword/`: `kws bash`, or `kws python /opt/microWakeWord/train.py ...`.
 
 ### 2.6 Firmware build and flashing on the same host
 
@@ -258,30 +352,34 @@ jupyter notebook --ip 0.0.0.0 --port 8888 --no-browser --allow-root
 then open `http://127.0.0.1:8888/?token=...` from the host browser (the token is printed on start;
 the port is published on loopback by 2.3).
 
-Use `basic_training_notebook.ipynb` (single phrase) or
-`advanced_training_notebook.ipynb` (custom negatives — recommended here).
+For Phase 1 the config is generated by `wakeword/config/build_training_config.py`
+(`make config`), which is the authoritative schema for the installed microWakeWord
+version. The current microWakeWord main branch ships only `basic_training_notebook.ipynb`
+(there is no `advanced_training_notebook.ipynb`); its `config` cell is the reference the
+builder mirrors. See §0.5 for the real `features`-list schema.
 
-Config cell:
+The **training driver** is:
 
-```json
-{
-  "wake_word": "hey charlie",
-  "model_name": "hey_charlie",
-  "target_phrase": ["hey charlie", "hey, charlie", "ok charlie"],
-  "feature_type": "melspectrogram",
-  "training_input_shape": [40, 40, 1],
-  "batch_size": 128,
-  "epochs": 60
-}
+```bash
+python -m microwakeword.model_train_eval \
+  --training_config=runs/training_parameters.yaml --train 1 --restore_checkpoint 1 \
+  --test_tflite_streaming_quantized 1 --use_weights best_weights \
+  mixednet --pointwise_filters "64,64,64,64" --repeat_in_block "1, 1, 1, 1" \
+  --mixconv_kernel_sizes '[5], [7,11], [9,15], [23]' --residual_connection "0,0,0,0" \
+  --first_conv_filters 32 --first_conv_kernel_size 5 --stride 3
 ```
+
+(`make train` runs exactly this via `wakeword/scripts/run_pipeline.sh`.)
+
 
 Notes:
 
-* `[40, 40, 1]` = 40 mel bins × 40 feature frames per inference. This is the streaming shape the
-  on-device feature generator must reproduce **exactly**. Confirm it against the exported model's
-  input tensor before writing firmware.
-* The standard microWakeWord framing is a 40 ms analysis window with a 10 ms hop. Whatever the
-  notebook produces, mirror it on the device — a mismatch silently kills accuracy.
+* The model input is `[spectrogram_length, 40, 1]` = **40 mel channels × N feature frames** (N is
+  derived from `clip_duration_ms` and the 10 ms step). The on-device front end in
+  `components/echo_wakeword/engines/tflite_engine.cpp` already produces this shape; confirm it
+  against the exported model's input tensor before flashing.
+* microWakeWord's standard framing is a 30 ms analysis window with a 10 ms step. The firmware
+  mirrors it exactly — a mismatch silently kills accuracy.
 * `batch_size 128` fits easily in 8 GB VRAM; drop to 64 only if you hit OOM.
 * TTS clip generation dominates wall-clock time, not the GPU step. Run the pipeline end-to-end once
   before tuning anything.
@@ -354,16 +452,17 @@ purpose — the policy layer never silently pretends a model is loaded.
 
 ### 7.2 Dependencies
 
+The firmware already declares these in `src/idf_component.yml` (pulled in only when
+`CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED` is set):
+
 ```yaml
-# src/idf_component.yml — add when the model is ready
 dependencies:
-  espressif/esp-sr: "^2.6.0"
-  espressif/esp-tflite-micro: "^1.3.0"
+  espressif/esp-tflite-micro: "^1.4.1"   # TFLite-Micro runtime + ESP-NN kernels (P4)
+  espressif/esp-dsp: "^1.8.2"            # dsps_fft2r real FFT for the mel frontend
 ```
 
-If `esp-tflite-micro` does not advertise P4 support, build with reference kernels (no ESP-NN):
-TFLite Micro is plain C++ and compiles for RISC-V. Expect roughly 2x the per-inference cost of an
-S3 with esp-nn. Measure first; a 40 ms-window spotter has headroom.
+`esp-sr` is **not** used: the AFE is not wired up yet, and the engine is a self-contained
+mel frontend + TFLite interpreter. See `components/echo_wakeword/engines/README.md`.
 
 ### 7.3 Model delivery: flash partition vs embedded blob
 

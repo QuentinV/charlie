@@ -1,0 +1,73 @@
+# "Hey Charlie" (FR) KWS training image — ESP32-P4 echo-cook
+#
+# Pinned toolchain so a rerun months later reproduces the same model:
+#   CUDA 12.8 + cuDNN 9  -> required for RTX 5060 (Blackwell, sm_120)
+#   PyTorch cu128 wheels -> only build with sm_120 kernels
+#   TF 2.18 [and-cuda]   -> CUDA 12.x build, bundles cuDNN 9
+#   microWakeWord        -> cloned at build time, baked into the image
+#   Piper (fr_FR voices) -> French TTS positives + augmentation impulses
+#
+# Phase 1 is TTS-only: positives are French Piper TTS, negatives are the
+# canonical microWakeWord feature sets (downloaded by scripts/fetch_negatives.sh).
+#
+# Build:  docker build -t kws:cu128 wakeword   (from the repo root; context = wakeword/)
+# Run:    see docs/wake-word-training.md section 2.3 (or: make image)
+FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONUNBUFFERED=1 \
+    HF_HUB_ENABLE_HF_TRANSFER=0
+
+# espeak-ng is required by piper-phonemize for French grapheme->phoneme
+# conversion; unzip/wget fetch the pregenerated negative feature sets.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3.12 python3.12-venv python3-pip \
+        build-essential git curl wget unzip make \
+        ffmpeg libsndfile1 sox espeak-ng \
+        libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# PyTorch for Blackwell: sm_120 kernels only exist in the cu128 wheels
+RUN python3.12 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+RUN pip install --upgrade pip \
+ && pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+
+# TensorFlow 2.18+ ships CUDA 12.x builds; the and-cuda extra bundles cuDNN 9
+RUN pip install "tensorflow[and-cuda]==2.18.*"
+
+# microWakeWord: streaming KWS pipeline used by ESPHome voice satellites.
+# Targets ESP32-S3 TFLite Micro int8; the model format is portable to ESP32-P4.
+RUN git clone https://github.com/kahrendt/microWakeWord.git /opt/microWakeWord \
+ && pip install -r /opt/microWakeWord/requirements.txt
+
+# Piper sample generator (TTS positives + the 'augment' pre-pass). The
+# piper-phonemize-cross wheel is the exact pin the microWakeWord notebook uses.
+# huggingface_hub downloads the canonical negative feature sets.
+RUN pip install piper-sample-generator piper-phonemize-cross==1.2.1 huggingface_hub
+
+# French Piper voices used for the TTS positives. Both the .onnx and the
+# matching .onnx.json (config) are needed. Layout mirrors the HF repo:
+#   fr/fr_FR/<name>/<quality>/fr_FR-<name>-<quality>.onnx
+ARG PIPER_VOICES_DIR=/opt/piper-voices
+ENV PIPER_VOICES_DIR=${PIPER_VOICES_DIR}
+RUN mkdir -p ${PIPER_VOICES_DIR} && cd ${PIPER_VOICES_DIR} \
+ && for v in "siwis/medium" "upmc/medium" "tom/medium" "gilles/low" "mls/medium" "mls_1840/low"; do \
+        name="$(dirname "$v")"; q="$(basename "$v")"; \
+        base="fr_FR-${name}-${q}"; \
+        url="https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/${name}/${q}/${base}"; \
+        wget -q -O "${base}.onnx"      "${url}.onnx?download=true" \
+          || echo "WARN: failed to fetch ${base}.onnx"; \
+        wget -q -O "${base}.onnx.json" "${url}.onnx.json?download=true" \
+          || echo "WARN: failed to fetch ${base}.onnx.json"; \
+    done \
+ && ls -1 ${PIPER_VOICES_DIR}
+
+# Container-side mount points: data/ and runs/ are bind-mounted from the host repo
+WORKDIR /work
+
+# Fail the build early if the GPU stack is broken at import time
+RUN python -c "import torch; print('torch', torch.__version__)" \
+ && python -c "import tensorflow as tf; print('tf', tf.__version__)" \
+ && python -c "import piper_sample_generator; print('piper-sample-generator ok')"

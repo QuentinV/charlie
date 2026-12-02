@@ -16,7 +16,11 @@ sdkconfig.old
 *.log
 *.err
 
-# KWS training artefacts: audio datasets and trained models live on the host and are
-# bind-mounted into the docker/kws container. Never commit multi-GB audio or runs.
-data/
-runs/
+# KWS training artefacts: datasets and trained models live on the host and are
+# mounted into the wakeword training container. Never commit multi-GB audio or runs.
+wakeword/data/
+wakeword/runs/
+
+# Python caches from the wakeword training scripts (wakeword/config, wakeword/scripts)
+__pycache__/
+*.pyc
