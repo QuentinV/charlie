@@ -23,7 +23,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # conversion; unzip/wget fetch the pregenerated negative feature sets.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3.12 python3.12-venv python3-pip \
-        build-essential git curl wget unzip make \
+        build-essential git curl wget unzip make cmake \
         ffmpeg libsndfile1 sox espeak-ng \
         libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -38,9 +38,9 @@ RUN pip install --upgrade pip \
 RUN pip install "tensorflow[and-cuda]==2.18.*"
 
 # microWakeWord: streaming KWS pipeline used by ESPHome voice satellites.
-# Targets ESP32-S3 TFLite Micro int8; the model format is portable to ESP32-P4.
+# Installed from source: the repo ships pyproject.toml + setup.py (no requirements.txt).
 RUN git clone https://github.com/kahrendt/microWakeWord.git /opt/microWakeWord \
- && pip install -r /opt/microWakeWord/requirements.txt
+ && pip install -e /opt/microWakeWord
 
 # Piper sample generator (TTS positives + the 'augment' pre-pass). The
 # piper-phonemize-cross wheel is the exact pin the microWakeWord notebook uses.
@@ -64,10 +64,11 @@ RUN mkdir -p ${PIPER_VOICES_DIR} && cd ${PIPER_VOICES_DIR} \
     done \
  && ls -1 ${PIPER_VOICES_DIR}
 
-# Container-side mount points: data/ and runs/ are bind-mounted from the host repo
+# The whole wakeword/ directory is bind-mounted at /work by the Makefile.
 WORKDIR /work
 
 # Fail the build early if the GPU stack is broken at import time
 RUN python -c "import torch; print('torch', torch.__version__)" \
  && python -c "import tensorflow as tf; print('tf', tf.__version__)" \
+ && python -c "import microwakeword; print('microwakeword ok')" \
  && python -c "import piper_sample_generator; print('piper-sample-generator ok')"
