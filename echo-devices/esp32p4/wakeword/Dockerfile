@@ -41,7 +41,8 @@ RUN pip install "tensorflow[and-cuda]==2.18.*"
 # microWakeWord: streaming KWS pipeline used by ESPHome voice satellites.
 # Installed from source: the repo ships pyproject.toml + setup.py (no requirements.txt).
 RUN git clone https://github.com/kahrendt/microWakeWord.git /opt/microWakeWord \
- && pip install -e /opt/microWakeWord
+ && pip install -e /opt/microWakeWord \
+ && pip install "pyarrow<=24.0.0"   # apache/arrow#45214: datasets' fix is gated to <=24.0.0
 
 # Piper sample generator (TTS positives + the 'augment' pre-pass). The
 # piper-phonemize-cross wheel is the exact pin the microWakeWord notebook uses.

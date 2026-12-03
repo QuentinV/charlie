@@ -19,6 +19,7 @@ Resumable: a source is skipped once its marker file exists.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -160,4 +161,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Arrow's async parquet reader can abort during interpreter finalization
+    # (apache/arrow#45214). Skip finalization so the CLI exits cleanly.
+    os._exit(rc)
