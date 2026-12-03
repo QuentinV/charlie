@@ -22,8 +22,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # espeak-ng is required by piper-phonemize for French grapheme->phoneme
 # conversion; unzip/wget fetch the pregenerated negative feature sets.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3.12 python3.12-venv python3-pip \
-        build-essential git curl wget unzip make cmake \
+        python3.12 python3.12-venv python3.12-dev python3-pip \
+        build-essential git curl wget unzip make cmake pkg-config \
         ffmpeg libsndfile1 sox espeak-ng \
         libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
