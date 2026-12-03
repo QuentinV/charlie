@@ -28,11 +28,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# PyTorch for Blackwell: sm_120 kernels only exist in the cu128 wheels
+# PyTorch for Blackwell: sm_120 kernels only exist in the cu128 wheels.
+# torchcodec (datasets' audio backend) is ABI-locked to torch -> same index.
 RUN python3.12 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 RUN pip install --upgrade pip \
- && pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+ && pip install torch torchaudio torchcodec --index-url https://download.pytorch.org/whl/cu128
 
 # TensorFlow 2.18+ ships CUDA 12.x builds; the and-cuda extra bundles cuDNN 9
 RUN pip install "tensorflow[and-cuda]==2.18.*"
@@ -45,7 +46,7 @@ RUN git clone https://github.com/kahrendt/microWakeWord.git /opt/microWakeWord \
 # Piper sample generator (TTS positives + the 'augment' pre-pass). The
 # piper-phonemize-cross wheel is the exact pin the microWakeWord notebook uses.
 # huggingface_hub downloads the canonical negative feature sets.
-RUN pip install piper-sample-generator piper-phonemize-cross==1.2.1 huggingface_hub
+RUN pip install piper-sample-generator piper-phonemize-cross==1.2.1 huggingface_hub soundfile
 
 # French Piper voices used for the TTS positives. Both the .onnx and the
 # matching .onnx.json (config) are needed. Layout mirrors the HF repo:

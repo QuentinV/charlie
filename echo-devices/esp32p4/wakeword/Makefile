@@ -16,6 +16,7 @@ IMAGE ?= kws:cu128
 THIS_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
 RUN = docker run --rm --gpus all --shm-size=4g \
+	-e HF_TOKEN \
 	-v "$(THIS_DIR):/work" \
 	$(IMAGE)
 

@@ -55,8 +55,9 @@ def log(msg: str) -> None:
 
 
 def stream_source(name: str, out_dir: Path, hours: float) -> int:
-    from datasets import Audio, load_dataset
+    import numpy as np
     import soundfile as sf
+    from datasets import Audio, load_dataset
 
     spec = SOURCES[name]
     budget_s = hours * 3600.0
@@ -69,11 +70,18 @@ def stream_source(name: str, out_dir: Path, hours: float) -> int:
     idx = 0
     for ex in ds:
         audio = ex.get("audio")
-        if not audio or audio.get("array") is None:
+        if audio is None:
             continue
-        arr = audio["array"]
-        if audio.get("sampling_rate") != 16000:
-            continue
+        # datasets 4.x returns a torchcodec AudioDecoder wrapper: [] works, .get() does not.
+        arr = np.asarray(audio["array"], dtype=np.float32)
+        sr = int(audio["sampling_rate"])
+        if sr != 16000:
+            import torch
+            import torchaudio
+
+            arr = torchaudio.functional.resample(
+                torch.from_numpy(arr), orig_freq=sr, new_freq=16000
+            ).numpy()
         dur = len(arr) / 16000.0
         sf.write(str(out_dir / f"{idx:07d}.wav"), arr, 16000, subtype="PCM_16")
         total += dur
