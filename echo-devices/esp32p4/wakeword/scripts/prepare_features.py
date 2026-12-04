@@ -12,6 +12,7 @@ Output layout mirrors microWakeWord's MmapFeatureGenerator, which globs
 validation_ambient / testing_ambient):
     positives/training/positives_mmap/          positive training spectrograms
     positives/validation/positives_mmap/        held-out voice (validation)
+    positives/testing/positives_mmap/           held-out voice (streaming ROC)
     french_speech/training/french_speech_mmap/  French speech negatives
 
 Augmentation is the main quality lever in the TTS-only phase, so the default
@@ -163,8 +164,10 @@ def main() -> int:
     p.add_argument("--out-root", default="/work/data/features")
     p.add_argument("--window-step-ms", type=int, default=10)
     p.add_argument("--samples", type=int, default=30000, help="target total training spectrograms")
-    p.add_argument("--holdout-voice", default="", help="voice name reserved for the holdout set")
+    p.add_argument("--holdout-voice", default="", help="voice reserved for the validation set")
     p.add_argument("--holdout-samples", type=int, default=2000)
+    p.add_argument("--test-voice", default="", help="voice reserved for the testing set")
+    p.add_argument("--test-samples", type=int, default=2000)
     p.add_argument("--augmentation-duration-s", type=float, default=None)
     p.add_argument("--impulse-dir", default=None)
     p.add_argument("--background-dir", default=None)
@@ -199,13 +202,20 @@ def main() -> int:
     log(f"sources: {', '.join(sorted(voices))}")
 
     all_dirs = [d for dirs in voices.values() for d in dirs]
-    holdout_dirs: list = []
-    train_dirs = all_dirs
-    if args.holdout_voice and args.holdout_voice in voices:
-        holdout_dirs = voices[args.holdout_voice]
-        train_dirs = [d for d in all_dirs if d not in holdout_dirs]
-    elif args.holdout_voice:
-        log(f"WARN: holdout voice '{args.holdout_voice}' not found; ignoring")
+
+    val_dirs = voices.get(args.holdout_voice, []) if args.holdout_voice else []
+    test_dirs = voices.get(args.test_voice, []) if args.test_voice else []
+    if args.holdout_voice and not val_dirs:
+        log(f"WARN: validation voice '{args.holdout_voice}' not found")
+    if args.test_voice and not test_dirs:
+        log(f"WARN: testing voice '{args.test_voice}' not found")
+
+    used = set(val_dirs) | set(test_dirs)
+    train_dirs = [d for d in all_dirs if d not in used]
+    if not train_dirs:                       # never end up with nothing to train on
+        train_dirs = all_dirs
+        val_dirs = val_dirs or train_dirs[:1]
+        test_dirs = test_dirs or train_dirs[1:2]
 
     augmenter = None if args.no_augment else build_augmenter(args, data_dir)
     out_root = Path(args.out_root)
@@ -213,11 +223,14 @@ def main() -> int:
     per_dir = max(1, args.samples // max(1, len(train_dirs)))
     write_mmap(out_root / "positives", "training", "positives_mmap",
                train_dirs, augmenter, args.window_step_ms, per_dir)
-
-    if holdout_dirs:
-        holdout_per_dir = max(1, args.holdout_samples // max(1, len(holdout_dirs)))
+    if val_dirs:
         write_mmap(out_root / "positives", "validation", "positives_mmap",
-                   holdout_dirs, augmenter, args.window_step_ms, holdout_per_dir)
+                   val_dirs, augmenter, args.window_step_ms,
+                   max(1, args.holdout_samples // len(val_dirs)))
+    if test_dirs:
+        write_mmap(out_root / "positives", "testing", "positives_mmap",
+                   test_dirs, augmenter, args.window_step_ms,
+                   max(1, args.test_samples // len(test_dirs)))
 
     # French speech negatives (real French speech the model must not trigger on).
     fr_dirs = leaf_dirs_with_wavs(Path(args.french_dir))

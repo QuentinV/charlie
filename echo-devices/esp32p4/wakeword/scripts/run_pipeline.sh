@@ -11,7 +11,8 @@ CONFIG_PY="$KWS_DIR/config/build_training_config.py"
 TRAIN_DIR="${TRAIN_DIR:-$RUNS/hey_charlie}"
 CFG="${CFG:-$RUNS/training_parameters.yaml}"
 MODEL_NAME="${MODEL_NAME:-hey_charlie}"
-HOLDOUT_VOICE="${HOLDOUT_VOICE:-fr_FR-mls-medium}"
+HOLDOUT_VOICE="${HOLDOUT_VOICE:-fr_FR-mls-medium}"   # positives -> validation/
+TEST_VOICE="${TEST_VOICE:-fr_FR-mls_1840-low}"       # positives -> testing/
 SAMPLES="${POS_SAMPLES:-30000}"
 
 need_cmd python
@@ -22,6 +23,7 @@ log "preparing features"
 python "$SCRIPTS_DIR/prepare_features.py" \
     --samples "$SAMPLES" \
     --holdout-voice "$HOLDOUT_VOICE" \
+    --test-voice "$TEST_VOICE" \
     || die "prepare_features.py failed"
 log "mmap feature dirs:"
 find "$DATA/features" -maxdepth 4 -type d -name '*_mmap' 2>/dev/null | sort | sed 's/^/  /'
