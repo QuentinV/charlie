@@ -26,6 +26,12 @@ LV_FONT_DECLARE(echo_font_28);
 LV_FONT_DECLARE(echo_font_40);
 LV_FONT_DECLARE(echo_font_56);
 
+/*
+ * Margin between the page content and the panel edge, px. A page root that
+ * declares no padding of its own gets it; see es_render_page().
+ */
+#define ES_PAGE_PAD_PX 5
+
 /* --------------------------------------------------------------- helpers */
 
 static const lv_font_t *font_for(uint8_t size)
@@ -471,6 +477,19 @@ esp_err_t es_render_page(es_page_t *page, lv_display_t *disp)
     if (scr_disp != NULL) {
         lv_obj_set_size(scr, lv_display_get_horizontal_resolution(scr_disp),
                         lv_display_get_vertical_resolution(scr_disp));
+    }
+
+    /*
+     * A page root that declares no padding at all put its first label flush
+     * against the glass (the clock row on the 10.1", "Recette en cours" on
+     * both). Give such a root a small default margin; a bundle that declares
+     * pad/padX/padY keeps its own, apply_style() already applied it. Both
+     * panels are built through here, so the margin lands on the 10.1" and the
+     * 3.5" alike.
+     */
+    if (page->root->style.pad == 0 && page->root->style.pad_x == 0 &&
+        page->root->style.pad_y == 0) {
+        lv_obj_set_style_pad_all(scr, ES_PAGE_PAD_PX, 0);
     }
 
     if (!page->root->style.bg.set) {

@@ -197,6 +197,10 @@ absent key keeps the firmware's own default.
 | `scrollDir` | `v`, `h`, `none`. |
 | `precision` | Float formatting for `bar`/`text`, `0..4`. |
 
+A page root (the screen itself) with no padding at all gets a 5 px margin
+from the panel edge, so a label is never flush with the glass; declaring `pad`,
+`padX` or `padY` on the root replaces that default.
+
 A paint is either a literal colour or a theme token. The theme tokens are the
 only indirection the device resolves at parse time; unknown tokens are an error.
 That applies to `bg`, `color` and `border.color` — `radius` is parsed as a
