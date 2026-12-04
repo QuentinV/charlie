@@ -30,25 +30,14 @@ def log(msg: str) -> None:
     print(f"[kws] {msg}", flush=True)
 
 
-def positive_entry(features_dir: Path, sampling_weight: float) -> dict:
+def feature_entry(features_dir: Path, truth: bool, sampling_weight: float, truncation: str) -> dict:
     return {
-        "type": "mmap",
         "features_dir": str(features_dir.resolve()),
         "sampling_weight": float(sampling_weight),
         "penalty_weight": 1.0,
-        "truth": True,
-        "truncation_strategy": "truncate_start",
-    }
-
-
-def negative_entry(features_dir: Path, sampling_weight: float) -> dict:
-    return {
+        "truth": bool(truth),
+        "truncation_strategy": truncation,
         "type": "mmap",
-        "features_dir": str(features_dir.resolve()),
-        "sampling_weight": float(sampling_weight),
-        "penalty_weight": 1.0,
-        "truth": False,
-        "truncation_strategy": "random",
     }
 
 
@@ -57,7 +46,7 @@ def build_features(args) -> list:
 
     pos = Path(args.features_root) / "positives"
     if pos.is_dir():
-        features.append(positive_entry(pos, args.positive_weight))
+        features.append(feature_entry(pos, True, args.positive_weight, "truncate_start"))
     else:
         log(f"WARN: positives features missing: {pos} (run prepare_features.py)")
 
@@ -65,38 +54,47 @@ def build_features(args) -> list:
     # is French, so the riskiest false-accepts are French words/speech.
     fr = Path(args.features_root) / "french_speech"
     if fr.is_dir():
-        features.append(negative_entry(fr, args.french_weight))
+        features.append(feature_entry(fr, False, args.french_weight, "random"))
     else:
         log(f"WARN: French negative features missing: {fr} "
             "(run fetch_french_negatives.py)")
 
-    # Training negatives: the 10 ms-step sets (they match window_step_ms above).
-    # The *_background sets are the ambient validation/testing sets microWakeWord
-    # uses for FAPH estimation; reference them via whatever config keys your
-    # microWakeWord version expects if you also want them in the training mix.
-    negatives = [
-        ("speech", args.speech_weight),
-        ("no_speech", args.nospeech_weight),
-        ("dinner_party", args.dinner_weight),
-    ]
-    for name, weight in negatives:
+    # Canonical negatives. Each dir must contain <mode>/**/*_mmap/ subfolders
+    # (training / validation / testing / validation_ambient / testing_ambient).
+    for name, weight, trunc in [
+        ("speech", args.speech_weight, "random"),
+        ("dinner_party", args.dinner_weight, "random"),
+        ("no_speech", args.nospeech_weight, "random"),
+        ("dinner_party_eval", 0.0, "split"),   # validation/testing only
+    ]:
         d = Path(args.negatives_root) / name
         if d.is_dir():
-            features.append(negative_entry(d, weight))
+            features.append(feature_entry(d, False, weight, trunc))
         else:
             log(f"WARN: negative feature set missing: {d}")
     return features
 
 
 def build_config(args) -> dict:
+    # Keys/values mirror the microWakeWord basic_training_notebook config cell.
     return {
         "window_step_ms": args.window_step_ms,
         "train_dir": str(Path(args.train_dir).resolve()),
         "features": build_features(args),
+        "training_steps": [args.training_steps],
+        "positive_class_weight": [1],
+        "negative_class_weight": [args.negative_class_weight],
+        "learning_rates": [args.learning_rate],
         "batch_size": args.batch_size,
+        "time_mask_max_size": [0],
+        "time_mask_count": [0],
+        "freq_mask_max_size": [0],
+        "freq_mask_count": [0],
+        "eval_step_interval": args.eval_step_interval,
+        "clip_duration_ms": args.clip_duration_ms,
+        "target_minimization": args.target_minimization,
         "minimization_metric": None,
         "maximization_metric": "average_viable_recall",
-        "target_minimization": args.target_minimization,
     }
 
 
@@ -125,12 +123,17 @@ def main() -> int:
     p.add_argument("--output", default="/work/runs/training_parameters.yaml")
     p.add_argument("--window-step-ms", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=128)
+    p.add_argument("--training-steps", type=int, default=10000)
+    p.add_argument("--eval-step-interval", type=int, default=500)
+    p.add_argument("--clip-duration-ms", type=int, default=1500)
+    p.add_argument("--negative-class-weight", type=int, default=20)
+    p.add_argument("--learning-rate", type=float, default=0.001)
     p.add_argument("--target-minimization", type=float, default=0.9)
     p.add_argument("--positive-weight", type=float, default=2.0)
     p.add_argument("--french-weight", type=float, default=10.0)
     p.add_argument("--speech-weight", type=float, default=10.0)
-    p.add_argument("--nospeech-weight", type=float, default=10.0)
-    p.add_argument("--dinner-weight", type=float, default=5.0)
+    p.add_argument("--nospeech-weight", type=float, default=5.0)
+    p.add_argument("--dinner-weight", type=float, default=10.0)
     p.add_argument("--validate", action="store_true")
     args = p.parse_args()
 

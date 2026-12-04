@@ -7,9 +7,12 @@ The features are produced with microWakeWord's own audio pipeline
 so they are interchangeable with the canonical negative feature sets fetched by
 scripts/fetch_negatives.sh (16 kHz, 40 channels, PCAN on, 10 ms step).
 
-Output (under data/features/):
-    positives/          -> training positives (every voice)
-    positives_holdout/  -> optional; held-out voice, for a speaker-disjoint check
+Output layout mirrors microWakeWord's MmapFeatureGenerator, which globs
+'<features_dir>/<mode>/**/*_mmap/' (mode in training / validation / testing /
+validation_ambient / testing_ambient):
+    positives/training/positives_mmap/          positive training spectrograms
+    positives/validation/positives_mmap/        held-out voice (validation)
+    french_speech/training/french_speech_mmap/  French speech negatives
 
 Augmentation is the main quality lever in the TTS-only phase, so the default
 profile is deliberately aggressive (pitch shift, EQ, distortion, band-stop,
@@ -127,25 +130,30 @@ def feature_stream(dirs, augmenter, step_ms, per_dir):
             yield spec
 
 
-def build_set(name, dirs, out_dir, augmenter, step_ms, per_dir):
+def write_mmap(features_dir, mode, mmap_name, dirs, augmenter, step_ms, per_dir):
+    """Write one RaggedMmap at <features_dir>/<mode>/<mmap_name>/.
+
+    microWakeWord's MmapFeatureGenerator globs '<features_dir>/<mode>/**/*_mmap/',
+    so <mmap_name> must end in '_mmap' and <mode> must be one of training,
+    validation, testing, validation_ambient, testing_ambient.
+    """
     if not dirs:
-        log(f"skip {name}: no clip directories")
         return
-    if out_dir.exists() and any(out_dir.iterdir()):
-        log(f"features already exist: {name} ({out_dir})")
+    target = Path(features_dir) / mode / mmap_name
+    if target.exists() and any(target.iterdir()):
+        log(f"features already exist: {target}")
         return
-    expected = per_dir * len(dirs)
-    log(f"building {name}: {len(dirs)} dirs x {per_dir} clips = {expected} spectrograms")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
+    log(f"building {target}: {len(dirs)} dirs x {per_dir} = {per_dir * len(dirs)} spectrograms")
     # mmap_ninja API: from_generator(out_dir, sample_generator, batch_size, verbose).
     # The sample count is defined by the generator (consumed to StopIteration).
     RaggedMmap.from_generator(
-        out_dir=str(out_dir),
+        out_dir=str(target),
         sample_generator=feature_stream(dirs, augmenter, step_ms, per_dir),
         batch_size=1000,
         verbose=True,
     )
-    log(f"wrote {out_dir}")
+    log(f"wrote {target}")
 
 
 def main() -> int:
@@ -203,20 +211,21 @@ def main() -> int:
     out_root = Path(args.out_root)
 
     per_dir = max(1, args.samples // max(1, len(train_dirs)))
-    build_set("positives", train_dirs, out_root / "positives", augmenter, args.window_step_ms, per_dir)
+    write_mmap(out_root / "positives", "training", "positives_mmap",
+               train_dirs, augmenter, args.window_step_ms, per_dir)
 
     if holdout_dirs:
         holdout_per_dir = max(1, args.holdout_samples // max(1, len(holdout_dirs)))
-        build_set("positives_holdout", holdout_dirs, out_root / "positives_holdout",
-                  augmenter, args.window_step_ms, holdout_per_dir)
+        write_mmap(out_root / "positives", "validation", "positives_mmap",
+                   holdout_dirs, augmenter, args.window_step_ms, holdout_per_dir)
 
     # French speech negatives (real French speech the model must not trigger on).
     fr_dirs = leaf_dirs_with_wavs(Path(args.french_dir))
     if fr_dirs:
         fr_aug = augmenter if args.augment_negatives else None
         fr_per_dir = max(1, args.french_samples // len(fr_dirs))
-        build_set("french_speech", fr_dirs, out_root / "french_speech",
-                  fr_aug, args.window_step_ms, fr_per_dir)
+        write_mmap(out_root / "french_speech", "training", "french_speech_mmap",
+                   fr_dirs, fr_aug, args.window_step_ms, fr_per_dir)
     else:
         log(f"no French negatives under {args.french_dir} "
             "(run fetch_french_negatives.py)")

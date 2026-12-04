@@ -21,7 +21,7 @@ RUN = docker run --rm --gpus all --shm-size=4g \
 	$(IMAGE)
 
 .DEFAULT_GOAL := help
-.PHONY: help image fetch french-negatives background positives augment features config check-config train export-model all shell clean
+.PHONY: help image fetch french-negatives background positives augment features config check-config train export-model inspect-model all shell clean
 
 help:
 	@echo "French Hey Charlie wake-word pipeline (TTS-only Phase 1)"
@@ -37,6 +37,7 @@ help:
 	@echo "  make check-config  validate the config against microWakeWord FeatureHandler"
 	@echo "  make train         prepare features + config + train + export (resumable)"
 	@echo "  make export-model  copy the trained tflite to runs/hey_charlie.tflite"
+	@echo "  make inspect-model print the trained tflite's input/output tensor shapes"
 	@echo "  make all           fetch -> french-negatives -> background -> positives -> augment -> train"
 	@echo "  make shell         interactive shell inside the image"
 	@echo "  make clean         remove data/ and runs/ (DESTRUCTIVE)"
@@ -74,6 +75,9 @@ train:
 export-model:
 	cp -f "$(THIS_DIR)/runs/hey_charlie/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite" "$(THIS_DIR)/runs/hey_charlie.tflite"
 	@echo "exported $(THIS_DIR)/runs/hey_charlie.tflite"
+
+inspect-model:
+	$(RUN) python scripts/inspect_model.py runs/hey_charlie.tflite
 
 all: fetch french-negatives background positives augment train
 

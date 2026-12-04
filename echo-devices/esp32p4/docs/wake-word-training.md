@@ -156,6 +156,18 @@ authoritative reference for the current config format).
   recall gate needs ~200 **real P4 recordings** — that is **Phase 2**. Expect a real-world
   recall drop of 20–40 points versus TTS validation.
 
+### Firmware integration (read this before flashing)
+
+⚠️ The trained model is a microWakeWord **streaming** model: its input is
+`[1, stride, 40, 1]` (≈120 int8) and it carries **internal state**. The current
+`echo_wakeword` engine expects a **40×40 non-streaming** input (1600 elements) and lacks
+the streaming ops, so `echo_wakeword_init()` will reject it
+(`input has 120 elements, expected 1600`).
+
+Confirm the real shapes with `make inspect-model` (in `wakeword/`), then follow
+`docs/wake-word-firmware-rework.md` for the engine rework needed to run it on the P4.
+(The **chip** is fine — TFLite-Micro runs on the P4; only the engine needs updating.)
+
 ---
 
 ## 1. Reality check before you start

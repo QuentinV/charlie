@@ -30,6 +30,11 @@ Result: `runs/hey_charlie.tflite`, flashed into the firmware's `model` partition
 | `features` / `train` | `scripts/run_pipeline.sh` | `data/features/`, `runs/`, `runs/hey_charlie.tflite` |
 | `config` | `config/build_training_config.py` | `runs/training_parameters.yaml` |
 | `check-config` | `config/build_training_config.py --validate` | validates the config against `FeatureHandler` |
+| `inspect-model` | `scripts/inspect_model.py` | prints the trained tflite's input/output tensor shapes |
+
+> **Note:** microWakeWord exports a **streaming** model (input `[1, stride, 40, 1]` with
+> internal state), which the current `echo_wakeword` firmware engine does not yet accept.
+> Run `make inspect-model` and see `../docs/wake-word-firmware-rework.md`.
 
 ## Tunables (env)
 
