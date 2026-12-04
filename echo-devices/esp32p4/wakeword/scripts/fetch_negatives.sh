@@ -21,13 +21,10 @@ MARK="$DATA/.markers/fetch_negatives.done"
 
 HF_BASE="https://huggingface.co/datasets/kahrendt/microwakeword/resolve/main"
 SETS=(
-    speech_background
-    no_speech_background
-    dinner_party_background
-    dinner_party_eval
     speech
     no_speech
     dinner_party
+    dinner_party_eval
 )
 
 ensure_dir "$NEG_DIR"
@@ -45,13 +42,14 @@ for set in "${SETS[@]}"; do
 done
 
 # Normalise the layout. MmapFeatureGenerator needs <set>/<mode>/**/*_mmap/ where <mode>
-# is training/validation/testing/validation_ambient/testing_ambient. Some archives nest
-# a single top-level folder; flatten it so <set>/training/ exists.
+# is training/validation/testing/validation_ambient/testing_ambient. Archives may nest a
+# single top-level folder; flatten it so <set>/training/ exists.
 for set in "${SETS[@]}"; do
     d="$NEG_DIR/$set"
     [ -d "$d" ] || continue
+
     if [ ! -d "$d/training" ]; then
-        nested="$(find "$d" -mindepth 1 -maxdepth 3 -type d -name training -print -quit 2>/dev/null || true)"
+        nested="$(find "$d" -mindepth 1 -maxdepth 4 -type d -name training -print -quit 2>/dev/null || true)"
         if [ -n "$nested" ]; then
             parent="$(dirname "$nested")"
             log "flattening $set ($parent -> $d)"
@@ -64,10 +62,26 @@ for set in "${SETS[@]}"; do
             rmdir -p "$parent" 2>/dev/null || true
         fi
     fi
+
+    # Fallback: a single wrapper directory with nothing else -> flatten it.
+    if [ ! -d "$d/training" ]; then
+        kids="$(find "$d" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+        files="$(find "$d" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')"
+        if [ "$kids" = "1" ] && [ "$files" = "0" ]; then
+            child="$(find "$d" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+            log "flattening $set ($child -> $d)"
+            shopt -s dotglob nullglob
+            mv "$child"/* "$d"/ 2>/dev/null || true
+            shopt -u dotglob nullglob
+            rmdir "$child" 2>/dev/null || true
+        fi
+    fi
+
     if [ -d "$d/training" ]; then
         ok "$set: $(find "$d" -type d -name '*_mmap' | wc -l | tr -d ' ') mmap dir(s)"
     else
-        warn "$set: no 'training/' dir found -- inspect the archive layout"
+        warn "$set: no 'training/' dir -- archive contents:"
+        find "$d" -maxdepth 3 | sed 's/^/    /'
     fi
 done
 
