@@ -11,7 +11,7 @@ CONFIG_PY="$KWS_DIR/config/build_training_config.py"
 TRAIN_DIR="${TRAIN_DIR:-$RUNS/hey_charlie}"
 CFG="${CFG:-$RUNS/training_parameters.yaml}"
 MODEL_NAME="${MODEL_NAME:-hey_charlie}"
-HOLDOUT_VOICE="${HOLDOUT_VOICE:-mls}"
+HOLDOUT_VOICE="${HOLDOUT_VOICE:-fr_FR-mls-medium}"
 SAMPLES="${POS_SAMPLES:-30000}"
 
 need_cmd python

@@ -134,13 +134,15 @@ def build_set(name, dirs, out_dir, augmenter, step_ms, per_dir):
     if out_dir.exists() and any(out_dir.iterdir()):
         log(f"features already exist: {name} ({out_dir})")
         return
-    sample_count = per_dir * len(dirs)
-    log(f"building {name}: {len(dirs)} dirs x {per_dir} clips = {sample_count} spectrograms")
+    expected = per_dir * len(dirs)
+    log(f"building {name}: {len(dirs)} dirs x {per_dir} clips = {expected} spectrograms")
     out_dir.mkdir(parents=True, exist_ok=True)
+    # mmap_ninja API: from_generator(out_dir, sample_generator, batch_size, verbose).
+    # The sample count is defined by the generator (consumed to StopIteration).
     RaggedMmap.from_generator(
         out_dir=str(out_dir),
-        generator=feature_stream(dirs, augmenter, step_ms, per_dir),
-        sample_count=sample_count,
+        sample_generator=feature_stream(dirs, augmenter, step_ms, per_dir),
+        batch_size=1000,
         verbose=True,
     )
     log(f"wrote {out_dir}")
