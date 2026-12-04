@@ -7,6 +7,29 @@ The `make train` pipeline produces a **microWakeWord streaming** model
 concrete plan to bridge them. (Run `make inspect-model` in `wakeword/` to print the
 actual tensor shapes of your trained model.)
 
+## Confirmed model I/O (trained model)
+
+```
+input :  'serving_default_inputs:0'     [1, 3, 40]  int8    (120 elements)
+output:  'StatefulPartitionedCall_1:0'  [1, 1]      uint8
+```
+
+So `stride = 3`, 40 mel bins, internal state carried in TFLite resource variables.
+
+## Status
+
+- **Stage 1 — engine loads and runs the streaming model: DONE** (`engines/tflite_engine.cpp`):
+  op resolver extended with the resource-variable + streaming ops, `MicroAllocator` +
+  `MicroResourceVariables` over a variable arena, `stride` cadence (one slice per 10 ms hop,
+  `Invoke()` per `stride`), and `validate_io()` accepts `[1, stride, 40]`.
+- **Stage 2 — real audio frontend: DONE.** `tflite_engine.cpp` now uses the vendored
+  TFLite-Micro microfrontend (window 30 ms / step 10 ms, 40 channels, PCAN + noise reduction
+  + log scale) through `frontend_init()` / `frontend_slice()`, configured identically to
+  microWakeWord's `pymicro-features` wrapper, and scales uint16 → float by `1/25.6`
+  (`WW_FEATURE_SCALE = 0.0390625`) exactly as training does. Sources are vendored by
+  `wakeword/scripts/fetch_microfrontend.sh` (run once, then commit).
+- **Stage 3 — hardware validation on the P4: TODO (yours).**
+
 ## The mismatch (verified)
 
 | | microWakeWord streaming model | current `tflite_engine.cpp` |

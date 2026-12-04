@@ -11,6 +11,16 @@ implementations it can attach.
 The default build compiles none of this. The component stays green and runs in buffer-only
 mode, logging `no engine attached - buffering only, detections disabled`.
 
+> **Status — microWakeWord streaming (Stages 1 + 2 done).** The engine targets microWakeWord's
+> **streaming** model: input `[1, stride, 40]` int8 (e.g. `[1, 3, 40]` = 120), state in TFLite
+> **resource variables**, invoked once per `stride` hops (`stride` is read from the model).
+> The audio frontend is the **vendored TFLite-Micro microfrontend** (30 ms / 10 ms, 40
+> channels, PCAN + noise reduction + log scale), configured identically to microWakeWord's
+> `pymicro-features` wrapper, so on-device features match training. The `40 × 40 × 1` framing
+> described lower down is the **old non-streaming assumption**, kept only for context.
+> Vendored sources live in `engines/microfrontend/` (fetch with
+> `wakeword/scripts/fetch_microfrontend.sh`). See `docs/wake-word-firmware-rework.md`.
+
 ## The engine contract
 
 `include/echo_wakeword.h` defines:

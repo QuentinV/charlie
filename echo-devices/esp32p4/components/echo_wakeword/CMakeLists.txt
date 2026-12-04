@@ -25,12 +25,36 @@ if(CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED)
             "CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED (menuconfig -> echo_wakeword).")
     endif()
     list(APPEND ww_sources "engines/tflite_engine.cpp")
+
+    # Vendored TFLite-Micro audio frontend (run scripts/fetch_microfrontend.sh once). Its
+    # .cc sources are compiled here; the include root is added below so the "tensorflow/..."
+    # and "kissfft/..." include paths inside those sources resolve.
+    set(ww_mf "${CMAKE_CURRENT_LIST_DIR}/engines/microfrontend")
+    set(ww_mf_lib "${ww_mf}/tensorflow/lite/experimental/microfrontend/lib")
+    set(ww_mf_sources
+        "${ww_mf_lib}/fft.cc"                "${ww_mf_lib}/fft_util.cc"
+        "${ww_mf_lib}/filterbank.cc"         "${ww_mf_lib}/filterbank_util.cc"
+        "${ww_mf_lib}/frontend.cc"           "${ww_mf_lib}/frontend_util.cc"
+        "${ww_mf_lib}/log_scale.cc"          "${ww_mf_lib}/log_scale_util.cc"
+        "${ww_mf_lib}/noise_reduction.cc"    "${ww_mf_lib}/noise_reduction_util.cc"
+        "${ww_mf_lib}/pcan_gain_control.cc"  "${ww_mf_lib}/pcan_gain_control_util.cc"
+        "${ww_mf_lib}/window.cc"             "${ww_mf_lib}/window_util.cc"
+        "${ww_mf}/kissfft/kiss_fft.cc"       "${ww_mf}/kissfft/tools/kiss_fftr.cc"
+    )
+    foreach(mf_src ${ww_mf_sources})
+        if(NOT EXISTS "${mf_src}")
+            message(FATAL_ERROR
+                "Audio frontend not vendored (missing ${mf_src}). Run "
+                "wakeword/scripts/fetch_microfrontend.sh once, then rebuild.")
+        endif()
+    endforeach()
+    list(APPEND ww_sources ${ww_mf_sources})
+
     # Managed components from the registry keep their namespace prefix in the IDF build
     # system ("espressif__esp-tflite-micro"), while esp_partition is a core IDF component.
     # The registry entries themselves are declared in src/idf_component.yml.
     list(APPEND ww_requires
         "espressif__esp-tflite-micro"
-        "espressif__esp-dsp"
         "esp_partition"
     )
 endif()
@@ -53,9 +77,7 @@ if(CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED)
         "${ww_managed}/espressif__esp-tflite-micro/third_party/gemmlowp"
         "${ww_managed}/espressif__esp-tflite-micro/third_party/ruy"
         "${ww_managed}/espressif__esp-tflite-micro/third_party/kissfft"
-        "${ww_managed}/espressif__esp-dsp"
-        "${ww_managed}/espressif__esp-dsp/modules/fft/include"
-        "${ww_managed}/espressif__esp-dsp/modules/common/include"
+        "${CMAKE_CURRENT_LIST_DIR}/engines/microfrontend"
         "${IDF_PATH}/components/esp_partition/include"
         "${IDF_PATH}/components/heap/include"
         "${IDF_PATH}/components/log/include"

@@ -1,26 +1,19 @@
 /*
- * TFLite-Micro "Hey Charlie" scoring engine for echo_wakeword.
+ * TFLite-Micro "Hey Charlie" scoring engine for echo_wakeword — microWakeWord streaming.
  *
  * Pipeline, per call to score():
  *
  *   window[640] (40 ms, 16 kHz mono int16)
- *      -> take the newest 480 samples (30 ms)          [stft_frame_len]
- *      -> Hann window, zero-pad to 512, real FFT       [dsps_fft2r_fc32]
- *      -> power spectrum, 257 bins
- *      -> 40 triangular mel filters, log(max(x, eps))  [mel_bins]
- *      -> push one frame into a 40-frame rolling buffer [mel_frames]
- *      -> int8-quantise 40x40x1, Invoke()
- *      -> dequantise output, clamp to [0,1]
+ *      -> take the newest 160 samples (10 ms)
+ *      -> TFLite-Micro audio frontend (30 ms window, 40 channels, PCAN + noise
+ *         reduction + log scale) -> one 40-channel uint16 slice
+ *      -> quantise this slice into the model input tensor at slot `slice_idx`
+ *      -> every `stride` slices: Invoke() the model, dequantise output
  *
- * The policy layer calls score() once per 10 ms hop, so consecutive calls advance by one
- * 10 ms step and the rolling buffer always ends at "now". That reproduces a standard
- * 30 ms / 10 ms STFT with 40-frame context = 400 ms of audio per inference. The engine
- * therefore needs no audio ring buffer of its own; it only keeps feature state.
- *
- * *** THE FEATURE PARAMETERS BELOW MUST MATCH THE TRAINING SCRIPT EXACTLY. ***
- * A mismatch (window length, mel scale, fmin/fmax, log epsilon, normalisation) does not
- * fail loudly — the model simply scores everything low. Keep this block and the Python
- * training script in sync, and diff them whenever either changes.
+ * This is microWakeWord's streaming contract: input [1, stride, 40] int8, internal state in
+ * TFLite resource variables, invoked once per `stride` hops (stride is read from the model).
+ * The frontend is configured identically to microWakeWord's pymicro-features wrapper, so the
+ * on-device features match training. See docs/wake-word-firmware-rework.md.
  */
 
 #include "sdkconfig.h"
@@ -35,10 +28,17 @@
 #include "esp_partition.h"
 #include "esp_heap_caps.h"
 
-#include "dsps_fft2r.h"   /* dsps_fft2r_init_fc32, dsps_fft2r_fc32, dsps_bit_rev_fc32 */
+/* TFLite-Micro audio frontend (the exact feature extractor microWakeWord trains with).
+ * Vendored under engines/microfrontend by wakeword/scripts/fetch_microfrontend.sh. */
+extern "C" {
+#include "tensorflow/lite/experimental/microfrontend/lib/frontend.h"
+#include "tensorflow/lite/experimental/microfrontend/lib/frontend_util.h"
+}
 
+#include "tensorflow/lite/micro/micro_allocator.h"
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
+#include "tensorflow/lite/micro/micro_resource_variable.h"
 #include "tensorflow/lite/schema/schema_generated.h"
 
 #include "echo_wakeword.h"
@@ -51,22 +51,25 @@ static const char *TAG = "ww_tflite";
 #endif
 
 /* ------------------------------------------------------------------------------------------
- * Feature configuration — mirror of the training script. Change both or neither.
+ * Feature configuration — the TFLite-Micro audio frontend, configured exactly as
+ * microWakeWord's pymicro-features wrapper does (so on-device features match training):
+ *   16 kHz, 30 ms window, 10 ms step, 40 channels, PCAN + noise reduction + log scale.
+ * score() is called once per 10 ms hop and feeds the newest 160 samples (10 ms) to the
+ * frontend, producing one 40-channel slice; `stride` slices are accumulated into the model
+ * input tensor before each Invoke(). The model carries its own state in resource variables.
  * ---------------------------------------------------------------------------------------- */
-#define WW_SAMPLE_RATE_HZ    16000
-#define WW_STFT_FRAME_LEN    480     /* 30 ms analysis window                          */
-#define WW_FFT_SIZE          512     /* next power of two >= frame len                 */
-#define WW_FFT_BINS          (WW_FFT_SIZE / 2 + 1)   /* 257 real-valued bins            */
-#define WW_MEL_BINS          40
-#define WW_MEL_FRAMES        40      /* 400 ms of context at a 10 ms hop               */
-#define WW_MEL_FMIN_HZ       125.0f
-#define WW_MEL_FMAX_HZ       7500.0f
-#define WW_LOG_EPSILON       1.0e-6f
+#define WW_SAMPLE_RATE_HZ        16000
+#define WW_MEL_BINS              40      /* channels per slice (must equal the model's)    */
+#define WW_FRONTEND_HOP_SAMPLES  160     /* 10 ms @ 16 kHz fed to the frontend per call     */
+#define WW_FRONTEND_STEP_MS      10
+#define WW_FRONTEND_WINDOW_MS    30
+#define WW_FEATURE_SCALE         0.0390625f   /* uint16 feature -> float (1 / 25.6)         */
 
 /* Model plumbing. */
 #define WW_MODEL_PARTITION   "model"
-#define WW_ARENA_BYTES       (96 * 1024)   /* size the interpreter reports + 20 % headroom */
-#define WW_INPUT_ELEMENTS    (WW_MEL_FRAMES * WW_MEL_BINS)
+#define WW_ARENA_BYTES       (96 * 1024)   /* tensor arena; size to the model's report   */
+#define WW_VAR_ARENA_BYTES   (4 * 1024)    /* resource-variable arena (streaming state)  */
+#define WW_MAX_RES_VARS      20            /* max resource variables the model uses      */
 
 /* ------------------------------------------------------------------------------------------
  * State. Everything lives here; the engine is single-task by contract, so no locking.
@@ -80,22 +83,19 @@ typedef struct {
 
     /* interpreter: placement-new'd into static storage, never heap-allocated */
     tflite::MicroInterpreter     *interpreter;
-    tflite::MicroMutableOpResolver<12> *resolver;
+    tflite::MicroMutableOpResolver<24> *resolver;
     uint8_t                      *arena;
     size_t                        arena_size;
 
-    /* feature state (internal RAM: touched every 10 ms) */
-    float *frames;      /* [WW_MEL_FRAMES][WW_MEL_BINS], chronological, newest last */
-    float *fft_buf;     /* [2 * WW_FFT_SIZE] complex interleaved                   */
-    float *hann;        /* [WW_STFT_FRAME_LEN]                                     */
-    float *power;       /* [WW_FFT_BINS]                                           */
+    /* streaming state: the model keeps its own state in resource variables */
+    uint8_t                      *var_arena;
+    tflite::MicroAllocator       *allocator;
+    tflite::MicroResourceVariables *resource_vars;
+    int                           stride;   /* slices consumed per Invoke (from the model) */
 
-    /* filterbank (PSRAM: 40 * 257 floats = 41 KB, read once per frame) */
-    float *mel_bank;    /* [WW_MEL_BINS][WW_FFT_BINS]                              */
-
-    uint32_t frames_seen;
-    bool     warm;      /* true once the rolling buffer is full */
+    int      slice_idx; /* slices written for the next Invoke                      */
     bool     ready;
+    float    last_score;
     float    threshold;
 } ww_engine_state_t;
 
@@ -104,7 +104,7 @@ static ww_engine_state_t s_ww;
 /* Placement-new storage for the interpreter and resolver (both are large; keeping them in
  * .bss avoids fragmenting the heap and keeps init deterministic). */
 alignas(16) static uint8_t s_interp_storage[sizeof(tflite::MicroInterpreter)];
-alignas(16) static uint8_t s_resolver_storage[sizeof(tflite::MicroMutableOpResolver<12>)];
+alignas(16) static uint8_t s_resolver_storage[sizeof(tflite::MicroMutableOpResolver<24>)];
 
 /* Embedded-model fallback. If the build embeds a model with
  *     target_add_binary_data(echo_wakeword "models/hey_charlie.tflite" BINARY)
@@ -113,104 +113,65 @@ extern const uint8_t hey_charlie_tflite_start[] asm("_binary_hey_charlie_tflite_
 extern const uint8_t hey_charlie_tflite_end[]   asm("_binary_hey_charlie_tflite_end")   __attribute__((weak));
 
 /* ------------------------------------------------------------------------------------------
- * Frontend helpers.
+ * Audio frontend: the TFLite-Micro microfrontend, configured exactly like microWakeWord's
+ * pymicro-features wrapper. FrontendPopulateState() builds the window/filterbank/FFT state
+ * (allocated internally); FrontendProcessSamples() yields 40 uint16 channels per 10 ms.
  * ---------------------------------------------------------------------------------------- */
 
-static inline float hz_to_mel(float hz)
+static struct FrontendState s_fe_state;
+static bool                s_fe_ready;
+
+static void frontend_init(void)
 {
-    return 2595.0f * log10f(1.0f + hz / 700.0f);
-}
+    struct FrontendConfig cfg;
+    FrontendFillConfigWithDefaults(&cfg);
 
-static inline float mel_to_hz(float mel)
-{
-    return 700.0f * (powf(10.0f, mel / 2595.0f) - 1.0f);
-}
+    /* Mirror rhasspy/pymicro-features src/micro_features.cpp exactly. */
+    cfg.window.size_ms = WW_FRONTEND_WINDOW_MS;
+    cfg.window.step_size_ms = WW_FRONTEND_STEP_MS;
 
-/* Triangular filters, linearly spaced on the mel scale between fmin and fmax. Frequencies
- * below the lowest or above the highest bin are dropped rather than clamped. */
-static void build_mel_bank(float *bank)
-{
-    const float bin_hz   = (float)WW_SAMPLE_RATE_HZ / (float)WW_FFT_SIZE;
-    const float mel_min  = hz_to_mel(WW_MEL_FMIN_HZ);
-    const float mel_max  = hz_to_mel(WW_MEL_FMAX_HZ);
-    const float mel_step = (mel_max - mel_min) / (float)(WW_MEL_BINS + 1);
+    cfg.filterbank.num_channels = WW_MEL_BINS;
+    cfg.filterbank.lower_band_limit = 125.0f;
+    cfg.filterbank.upper_band_limit = 7500.0f;
 
-    memset(bank, 0, sizeof(float) * WW_MEL_BINS * WW_FFT_BINS);
+    cfg.noise_reduction.smoothing_bits = 10;
+    cfg.noise_reduction.even_smoothing = 0.025f;
+    cfg.noise_reduction.odd_smoothing = 0.06f;
+    cfg.noise_reduction.min_signal_remaining = 0.05f;
 
-    for (int m = 0; m < WW_MEL_BINS; m++) {
-        const float lo = mel_to_hz(mel_min + mel_step * (float)m);
-        const float ce = mel_to_hz(mel_min + mel_step * (float)(m + 1));
-        const float hi = mel_to_hz(mel_min + mel_step * (float)(m + 2));
-        float *row = bank + (size_t)m * WW_FFT_BINS;
+    cfg.pcan_gain_control.enable_pcan = 1;
+    cfg.pcan_gain_control.strength = 0.95f;
+    cfg.pcan_gain_control.offset = 80.0f;
+    cfg.pcan_gain_control.gain_bits = 21;
 
-        for (int k = 0; k < WW_FFT_BINS; k++) {
-            const float f = bin_hz * (float)k;
-            float w = 0.0f;
-            if (f >= lo && f <= ce) {
-                w = (ce - lo) > 0.0f ? (f - lo) / (ce - lo) : 0.0f;
-            } else if (f > ce && f <= hi) {
-                w = (hi - ce) > 0.0f ? (hi - f) / (hi - ce) : 0.0f;
-            }
-            row[k] = w;
-        }
+    cfg.log_scale.enable_log = 1;
+    cfg.log_scale.scale_shift = 6;
+
+    if (!FrontendPopulateState(&cfg, &s_fe_state, WW_SAMPLE_RATE_HZ)) {
+        ESP_LOGE(TAG, "FrontendPopulateState failed (out of memory)");
+        s_fe_ready = false;
+        return;
     }
+    s_fe_ready = true;
 }
 
-/* Periodic Hann (denominator N), i.e. scipy.signal.get_window('hann', N, fftbins=True).
- * If the training script used numpy.hanning (symmetric, denominator N-1), change the
- * denominator below to WW_STFT_FRAME_LEN - 1 or the features will be slightly off. */
-static void build_hann(float *w)
+/* Feed the newest WW_FRONTEND_HOP_SAMPLES of the window to the frontend and copy the 40
+ * uint16 channels into `out`. Returns false while the frontend is still warming up (it needs
+ * a full 30 ms window before the first slice). */
+static bool frontend_slice(const int16_t *window, size_t samples, uint16_t *out)
 {
-    for (int i = 0; i < WW_STFT_FRAME_LEN; i++) {
-        w[i] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * (float)i / (float)WW_STFT_FRAME_LEN);
-    }
-}
-
-/* Compute one mel frame from the newest WW_STFT_FRAME_LEN samples of the window and push
- * it into the rolling buffer (oldest frame discarded). Returns false on a short window. */
-static bool push_feature_frame(const int16_t *window, size_t samples)
-{
-    if (window == NULL || samples < WW_STFT_FRAME_LEN) {
+    if (!s_fe_ready || window == NULL || samples < WW_FRONTEND_HOP_SAMPLES) {
         return false;
     }
 
-    const int16_t *src = window + (samples - WW_STFT_FRAME_LEN);
-
-    /* Real FFT in esp-dsp's interleaved complex layout: imaginary part must be zero. */
-    for (int i = 0; i < WW_STFT_FRAME_LEN; i++) {
-        s_ww.fft_buf[2 * i]     = ((float)src[i] / 32768.0f) * s_ww.hann[i];
-        s_ww.fft_buf[2 * i + 1] = 0.0f;
+    const int16_t *src = window + (samples - WW_FRONTEND_HOP_SAMPLES);
+    size_t samples_read = 0;
+    struct FrontendOutput fo = FrontendProcessSamples(&s_fe_state, src,
+                                                      WW_FRONTEND_HOP_SAMPLES, &samples_read);
+    if (fo.size != WW_MEL_BINS || fo.values == NULL) {
+        return false;
     }
-    for (int i = WW_STFT_FRAME_LEN; i < WW_FFT_SIZE; i++) {
-        s_ww.fft_buf[2 * i]     = 0.0f;
-        s_ww.fft_buf[2 * i + 1] = 0.0f;
-    }
-
-    dsps_fft2r_fc32(s_ww.fft_buf, WW_FFT_SIZE);
-    dsps_bit_rev_fc32(s_ww.fft_buf, WW_FFT_SIZE);
-
-    /* Power spectrum, bins 0..N/2. */
-    for (int k = 0; k < WW_FFT_BINS; k++) {
-        const float re = s_ww.fft_buf[2 * k];
-        const float im = s_ww.fft_buf[2 * k + 1];
-        s_ww.power[k] = re * re + im * im;
-    }
-
-    /* Shift the rolling buffer one frame toward the past. 40 * 40 floats = 6.4 KB per 10 ms,
-     * which is well under the P4's memory bandwidth. */
-    memmove(s_ww.frames, s_ww.frames + WW_MEL_BINS,
-            sizeof(float) * WW_MEL_BINS * (WW_MEL_FRAMES - 1));
-
-    float *newest = s_ww.frames + (size_t)(WW_MEL_FRAMES - 1) * WW_MEL_BINS;
-    for (int m = 0; m < WW_MEL_BINS; m++) {
-        const float *row = s_ww.mel_bank + (size_t)m * WW_FFT_BINS;
-        float acc = 0.0f;
-        for (int k = 0; k < WW_FFT_BINS; k++) {
-            acc += row[k] * s_ww.power[k];
-        }
-        newest[m] = logf(acc > WW_LOG_EPSILON ? acc : WW_LOG_EPSILON);
-    }
-
+    memcpy(out, fo.values, sizeof(uint16_t) * WW_MEL_BINS);
     return true;
 }
 
@@ -265,8 +226,9 @@ static size_t tensor_element_count(const TfLiteTensor *t)
     return n;
 }
 
-/* Accept [1,40,40,1], [40,40,1], [1,1600] and [1600]; anything else means the firmware
- * framing and the trained model disagree. */
+/* microWakeWord streaming models take [1, stride, 40] (or [1, stride, 40, 1]) int8 and
+ * return a single probability. Derive `stride` from the input tensor so the engine adapts
+ * to whatever the trained model exposes. */
 static esp_err_t validate_io(void)
 {
     TfLiteTensor *in  = s_ww.interpreter->input(0);
@@ -276,10 +238,29 @@ static esp_err_t validate_io(void)
         return ESP_ERR_INVALID_ARG;
     }
 
-    const size_t in_n = tensor_element_count(in);
-    if (in_n != WW_INPUT_ELEMENTS) {
-        ESP_LOGE(TAG, "input has %u elements, expected %u (%dx%dx1) - model/firmware mismatch",
-                 (unsigned)in_n, (unsigned)WW_INPUT_ELEMENTS, WW_MEL_FRAMES, WW_MEL_BINS);
+    const int dims = in->dims->size;
+    int mel_bins = -1;
+    int stride   = -1;
+    if (dims == 3) {                 /* [1, stride, mel]      */
+        stride   = in->dims->data[1];
+        mel_bins = in->dims->data[2];
+    } else if (dims == 4) {          /* [1, stride, mel, 1]   */
+        stride   = in->dims->data[1];
+        mel_bins = in->dims->data[2];
+    } else if (dims == 2) {          /* [stride, mel]         */
+        stride   = in->dims->data[0];
+        mel_bins = in->dims->data[1];
+    } else {
+        ESP_LOGE(TAG, "unexpected input rank %d (want a microWakeWord streaming model)", dims);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    if (mel_bins != WW_MEL_BINS) {
+        ESP_LOGE(TAG, "model has %d mel bins, engine has %d", mel_bins, WW_MEL_BINS);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (stride < 1 || stride > 16) {
+        ESP_LOGE(TAG, "implausible model stride %d", stride);
         return ESP_ERR_INVALID_SIZE;
     }
     if (in->type != kTfLiteInt8 && in->type != kTfLiteFloat32) {
@@ -296,21 +277,18 @@ static esp_err_t validate_io(void)
         return ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, "model IO ok: in %d dims / %u elems, out type %d",
-             in->dims->size, (unsigned)in_n, (int)out->type);
+    s_ww.stride = stride;
+    s_ww.slice_idx = 0;
+    ESP_LOGI(TAG, "model IO ok: in rank %d, %u elems, stride %d, %d mel, out type %d",
+             dims, (unsigned)tensor_element_count(in), stride, mel_bins, (int)out->type);
     return ESP_OK;
 }
 
 /* ------------------------------------------------------------------------------------------
  * Allocation helpers. Hot-path buffers go to internal RAM (touched every 10 ms); the large
  * read-mostly filterbank goes to PSRAM when available. The tensor arena goes to PSRAM first:
- * a 40x40 CNN's arena is tens of KB and internal RAM is better spent on the audio path.
+ * the streaming CNN's arena is tens of KB and internal RAM is better spent on the audio path.
  * ---------------------------------------------------------------------------------------- */
-
-static void *alloc_internal(size_t bytes)
-{
-    return heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-}
 
 static void *alloc_prefer_psram(size_t bytes)
 {
@@ -325,20 +303,15 @@ static void *alloc_prefer_psram(size_t bytes)
 
 static void release_buffers(void)
 {
-    heap_caps_free(s_ww.frames);
-    heap_caps_free(s_ww.fft_buf);
-    heap_caps_free(s_ww.power);
-    heap_caps_free(s_ww.hann);
-    heap_caps_free(s_ww.mel_bank);
     heap_caps_free(s_ww.arena);
-    /* Assigned separately: arena is uint8_t* while the frontend buffers are float*, so a
-     * chained assignment would try to convert between the two pointer types. */
-    s_ww.frames   = NULL;
-    s_ww.fft_buf  = NULL;
-    s_ww.power    = NULL;
-    s_ww.hann     = NULL;
-    s_ww.mel_bank = NULL;
-    s_ww.arena    = NULL;
+    heap_caps_free(s_ww.var_arena);
+    s_ww.arena     = NULL;
+    s_ww.var_arena = NULL;
+
+    if (s_fe_ready) {
+        FrontendFreeStateContents(&s_fe_state);
+        s_fe_ready = false;
+    }
 }
 
 static void engine_deinit(void);   /* defined below; used by the init failure paths */
@@ -347,9 +320,11 @@ static void engine_deinit(void);   /* defined below; used by the init failure pa
  * only to keep each function short enough to read; it is always called from there. */
 static esp_err_t engine_start_interpreter(const tflite::Model *model)
 {
-    /* Op resolver. Adjust this list to the ops the trained model actually uses; a missing op
-     * fails at AllocateTensors()/Invoke() with "Didn't find op for builtin opcode". */
-    s_ww.resolver = new (s_resolver_storage) tflite::MicroMutableOpResolver<12>();
+    /* Op resolver. microWakeWord streaming models use the resource-variable ops
+     * (CallOnce/VarHandle/ReadVariable/AssignVariable) plus the streaming tensor ops
+     * (StridedSlice/Concatenation/Quantize/SplitV/Pad/Pack). A missing op fails loudly at
+     * AllocateTensors()/Invoke() with "Didn't find op for builtin opcode". */
+    s_ww.resolver = new (s_resolver_storage) tflite::MicroMutableOpResolver<24>();
 
     /* Register one op at a time. The AddXxx() helpers each take an optional
      * const TFLMRegistration& argument, so they cannot be stored in a table of plain
@@ -359,18 +334,29 @@ static esp_err_t engine_start_interpreter(const tflite::Model *model)
         const char  *name;
     };
     const op_registration kOps[] = {
-        { s_ww.resolver->AddConv2D(),          "Conv2D"          },
-        { s_ww.resolver->AddDepthwiseConv2D(), "DepthwiseConv2D" },
-        { s_ww.resolver->AddFullyConnected(),  "FullyConnected"  },
-        { s_ww.resolver->AddReshape(),         "Reshape"         },
-        { s_ww.resolver->AddSoftmax(),         "Softmax"         },
-        { s_ww.resolver->AddLogistic(),        "Logistic"        },
-        { s_ww.resolver->AddAdd(),             "Add"             },
-        { s_ww.resolver->AddMul(),             "Mul"             },
-        { s_ww.resolver->AddMean(),            "Mean"            },
-        { s_ww.resolver->AddMaxPool2D(),       "MaxPool2D"       },
-        { s_ww.resolver->AddAveragePool2D(),   "AveragePool2D"   },
-        { s_ww.resolver->AddRelu(),            "Relu"            },
+        { s_ww.resolver->AddConv2D(),          "Conv2D"           },
+        { s_ww.resolver->AddDepthwiseConv2D(), "DepthwiseConv2D"  },
+        { s_ww.resolver->AddFullyConnected(),  "FullyConnected"   },
+        { s_ww.resolver->AddReshape(),         "Reshape"          },
+        { s_ww.resolver->AddSoftmax(),         "Softmax"          },
+        { s_ww.resolver->AddLogistic(),        "Logistic"         },
+        { s_ww.resolver->AddAdd(),             "Add"              },
+        { s_ww.resolver->AddMul(),             "Mul"              },
+        { s_ww.resolver->AddMean(),            "Mean"             },
+        { s_ww.resolver->AddMaxPool2D(),       "MaxPool2D"        },
+        { s_ww.resolver->AddAveragePool2D(),   "AveragePool2D"    },
+        { s_ww.resolver->AddRelu(),            "Relu"             },
+        /* streaming-model ops */
+        { s_ww.resolver->AddCallOnce(),        "CallOnce"         },
+        { s_ww.resolver->AddVarHandle(),       "VarHandle"        },
+        { s_ww.resolver->AddReadVariable(),    "ReadVariable"     },
+        { s_ww.resolver->AddAssignVariable(),  "AssignVariable"   },
+        { s_ww.resolver->AddStridedSlice(),    "StridedSlice"     },
+        { s_ww.resolver->AddConcatenation(),   "Concatenation"    },
+        { s_ww.resolver->AddQuantize(),        "Quantize"         },
+        { s_ww.resolver->AddSplitV(),          "SplitV"           },
+        { s_ww.resolver->AddPad(),             "Pad"              },
+        { s_ww.resolver->AddPack(),            "Pack"             },
     };
     for (size_t i = 0; i < sizeof(kOps) / sizeof(kOps[0]); i++) {
         if (kOps[i].status != kTfLiteOk) {
@@ -380,10 +366,26 @@ static esp_err_t engine_start_interpreter(const tflite::Model *model)
         }
     }
 
+    /* microWakeWord models keep streaming state in TFLite *resource variables*, so the
+     * interpreter needs a MicroAllocator + MicroResourceVariables over the variable arena. */
+    s_ww.allocator = tflite::MicroAllocator::Create(s_ww.var_arena, WW_VAR_ARENA_BYTES);
+    if (s_ww.allocator == NULL) {
+        ESP_LOGE(TAG, "MicroAllocator::Create failed");
+        engine_deinit();
+        return ESP_ERR_NO_MEM;
+    }
+    s_ww.resource_vars = tflite::MicroResourceVariables::Create(s_ww.allocator, WW_MAX_RES_VARS);
+    if (s_ww.resource_vars == NULL) {
+        ESP_LOGE(TAG, "MicroResourceVariables::Create failed");
+        engine_deinit();
+        return ESP_ERR_NO_MEM;
+    }
+
     /* Placement-new into static storage: no heap fragmentation and the object lives as long
      * as the engine. A second init() is rejected above, so this storage is never reused. */
     s_ww.interpreter = new (s_interp_storage)
-        tflite::MicroInterpreter(model, *s_ww.resolver, s_ww.arena, s_ww.arena_size);
+        tflite::MicroInterpreter(model, *s_ww.resolver, s_ww.arena, s_ww.arena_size,
+                                 s_ww.resource_vars);
 
     if (s_ww.interpreter->AllocateTensors() != kTfLiteOk) {
         ESP_LOGE(TAG, "AllocateTensors failed - arena too small (%u bytes) or an op is missing",
@@ -418,31 +420,14 @@ static esp_err_t engine_init(float threshold)
     memset(&s_ww, 0, sizeof(s_ww));
     s_ww.threshold = threshold;
 
-    /* 1. Frontend buffers. */
-    s_ww.frames   = (float *)alloc_internal(sizeof(float) * WW_MEL_BINS * WW_MEL_FRAMES);
-    s_ww.fft_buf  = (float *)alloc_internal(sizeof(float) * 2 * WW_FFT_SIZE);
-    s_ww.power    = (float *)alloc_internal(sizeof(float) * WW_FFT_BINS);
-    s_ww.hann     = (float *)alloc_internal(sizeof(float) * WW_STFT_FRAME_LEN);
-    s_ww.mel_bank = (float *)alloc_prefer_psram(sizeof(float) * WW_MEL_BINS * WW_FFT_BINS);
-    if (!s_ww.frames || !s_ww.fft_buf || !s_ww.power || !s_ww.hann || !s_ww.mel_bank) {
-        ESP_LOGE(TAG, "frontend buffer allocation failed");
-        release_buffers();
+    /* 1. Audio frontend (allocates its own window/filterbank/FFT state internally). */
+    frontend_init();
+    if (!s_fe_ready) {
         return ESP_ERR_NO_MEM;
     }
-    build_hann(s_ww.hann);
-    build_mel_bank(s_ww.mel_bank);
 
-    /* 2. FFT tables. esp-dsp keeps one global table; init once and never re-init while the
-     *    engine lives. Passing NULL lets the library size its own table. */
-    esp_err_t err = dsps_fft2r_init_fc32(NULL, WW_FFT_SIZE);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "dsps_fft2r_init_fc32 failed: %s", esp_err_to_name(err));
-        release_buffers();
-        return err;
-    }
-
-    /* 3. Model blob. */
-    err = locate_model();
+    /* 2. Model blob. */
+    esp_err_t err = locate_model();
     if (err != ESP_OK) {
         release_buffers();
         return err;
@@ -457,11 +442,20 @@ static esp_err_t engine_init(float threshold)
         return ESP_ERR_INVALID_VERSION;
     }
 
-    /* 4. Tensor arena. */
+    /* 4. Tensor arena + resource-variable arena. microWakeWord models keep their streaming
+     *    state in TFLite resource variables, which need their own 16-byte-aligned arena. */
     s_ww.arena_size = WW_ARENA_BYTES;
     s_ww.arena = (uint8_t *)alloc_prefer_psram(s_ww.arena_size);
     if (s_ww.arena == NULL) {
         ESP_LOGE(TAG, "tensor arena allocation failed (%u bytes)", (unsigned)s_ww.arena_size);
+        engine_deinit();
+        return ESP_ERR_NO_MEM;
+    }
+    s_ww.var_arena = (uint8_t *)heap_caps_aligned_alloc(
+        16, WW_VAR_ARENA_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (s_ww.var_arena == NULL) {
+        ESP_LOGE(TAG, "variable arena allocation failed (%u bytes)",
+                 (unsigned)WW_VAR_ARENA_BYTES);
         engine_deinit();
         return ESP_ERR_NO_MEM;
     }
@@ -480,44 +474,52 @@ static float engine_score(const int16_t *window, size_t samples)
     if (!s_ww.ready) {
         return 0.0f;
     }
-    if (window == NULL || samples < WW_STFT_FRAME_LEN) {
-        /* Should not happen: the policy layer always hands over a full 40 ms window. */
+    if (window == NULL || samples < WW_FRONTEND_HOP_SAMPLES) {
         ESP_LOGW(TAG, "short window (%u samples), skipping", (unsigned)samples);
-        return 0.0f;
+        return s_ww.last_score;
     }
 
-    if (!push_feature_frame(window, samples)) {
-        return 0.0f;
+    uint16_t feats[WW_MEL_BINS];
+    if (!frontend_slice(window, samples, feats)) {
+        return s_ww.last_score;      /* frontend warm-up: needs a full 30 ms window */
     }
-
-    /* Warm-up: the model needs WW_MEL_FRAMES frames of context before a score means anything. */
-    s_ww.frames_seen++;
-    if (s_ww.frames_seen < WW_MEL_FRAMES) {
-        return 0.0f;
-    }
-    s_ww.warm = true;
 
     TfLiteTensor *in  = s_ww.interpreter->input(0);
     TfLiteTensor *out = s_ww.interpreter->output(0);
 
-    /* Quantise the feature matrix into the input tensor using the model's own parameters. */
+    /* Write this slice into the model input tensor at slot `slice_idx`, using the model's own
+     * quantisation parameters. A streaming model consumes `stride` slices per Invoke(). The
+     * frontend's uint16 channels are scaled by 1/25.6, exactly as pymicro-features does. */
+    if (s_ww.slice_idx >= s_ww.stride) {
+        s_ww.slice_idx = 0;          /* defensive; should never happen */
+    }
     if (in->type == kTfLiteInt8) {
         const float scale = in->params.scale;
         const int   zp    = in->params.zero_point;
-        int8_t     *dst   = in->data.int8;
-        for (size_t i = 0; i < WW_INPUT_ELEMENTS; i++) {
-            long q = lrintf(s_ww.frames[i] / scale) + zp;
+        int8_t     *dst   = in->data.int8 + (size_t)s_ww.slice_idx * WW_MEL_BINS;
+        for (int m = 0; m < WW_MEL_BINS; m++) {
+            const float v = (float)feats[m] * WW_FEATURE_SCALE;
+            long q = lrintf(v / scale) + zp;
             if (q < -128) q = -128;
             if (q > 127)  q = 127;
-            dst[i] = (int8_t)q;
+            dst[m] = (int8_t)q;
         }
     } else {
-        memcpy(in->data.f, s_ww.frames, sizeof(float) * WW_INPUT_ELEMENTS);
+        for (int m = 0; m < WW_MEL_BINS; m++) {
+            in->data.f[(size_t)s_ww.slice_idx * WW_MEL_BINS + m] =
+                (float)feats[m] * WW_FEATURE_SCALE;
+        }
     }
+
+    s_ww.slice_idx++;
+    if (s_ww.slice_idx < s_ww.stride) {
+        return s_ww.last_score;      /* not enough new audio for a full inference yet */
+    }
+    s_ww.slice_idx = 0;
 
     if (s_ww.interpreter->Invoke() != kTfLiteOk) {
         ESP_LOGE(TAG, "Invoke failed");
-        return 0.0f;
+        return s_ww.last_score;
     }
 
     float score = 0.0f;
@@ -533,11 +535,12 @@ static float engine_score(const int16_t *window, size_t samples)
         break;
     default:
         ESP_LOGE(TAG, "unexpected output type %d", (int)out->type);
-        return 0.0f;
+        return s_ww.last_score;
     }
 
     if (score < 0.0f) score = 0.0f;
     if (score > 1.0f) score = 1.0f;
+    s_ww.last_score = score;
     return score;
 }
 
@@ -565,9 +568,12 @@ static void engine_deinit(void)
     s_ww.model_data  = NULL;
     s_ww.model_len   = 0;
 
-    s_ww.ready       = false;
-    s_ww.warm        = false;
-    s_ww.frames_seen = 0;
+    s_ww.allocator     = NULL;
+    s_ww.resource_vars = NULL;
+    s_ww.stride        = 0;
+    s_ww.slice_idx     = 0;
+    s_ww.ready         = false;
+    s_ww.last_score    = 0.0f;
 }
 
 /* ------------------------------------------------------------------------------------------

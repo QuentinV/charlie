@@ -32,14 +32,20 @@ Result: `runs/hey_charlie.tflite`, flashed into the firmware's `model` partition
 | `check-config` | `config/build_training_config.py --validate` | validates the config against `FeatureHandler` |
 | `inspect-model` | `scripts/inspect_model.py` | prints the trained tflite's input/output tensor shapes |
 
-> **Note:** microWakeWord exports a **streaming** model (input `[1, stride, 40, 1]` with
-> internal state), which the current `echo_wakeword` firmware engine does not yet accept.
-> Run `make inspect-model` and see `../docs/wake-word-firmware-rework.md`.
+> **Note:** microWakeWord exports a **streaming** model (input `[1, stride, 40]`, here
+> `[1, 3, 40]` = 120 int8, with internal state). The firmware engine now accepts it — see
+> `../docs/wake-word-firmware-rework.md` and `make inspect-model`.
+>
+> **Firmware frontend:** before building the firmware with the wake-word engine enabled, run
+> `wakeword/scripts/fetch_microfrontend.sh` once — it vendors the TFLite-Micro audio frontend
+> (the exact one microWakeWord trains against) into
+> `components/echo_wakeword/engines/microfrontend/`. Commit the fetched sources; firmware
+> builds then need no network.
 
 ## Tunables (env)
 
-`POS_PER_TEXT_VOICE`, `POS_SAMPLES`, `HOLDOUT_VOICE`, `INCLUDE_ESC50`, `TRAIN_DIR`,
-`MODEL_NAME`. See `../docs/wake-word-training.md` §0.5.
+`POS_PER_TEXT_VOICE`, `POS_SAMPLES`, `HOLDOUT_VOICE`, `TEST_VOICE`, `INCLUDE_ESC50`,
+`TRAIN_DIR`, `MODEL_NAME`, `TF_CUDA_VISIBLE_DEVICES`. See `../docs/wake-word-training.md` §0.5.
 
 `data/` and `runs/` are gitignored. The Docker build context is this directory
 only (no firmware tree).
