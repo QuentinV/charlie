@@ -16,25 +16,28 @@ SAMPLES="${POS_SAMPLES:-30000}"
 
 need_cmd python
 
-# 1. Positive features (negatives are precomputed by fetch_negatives.sh).
-if stage_done "$DATA/.markers/prepare_features.done"; then
-    ok "features already prepared"
-else
-    log "preparing positive features"
-    python "$SCRIPTS_DIR/prepare_features.py" \
-        --samples "$SAMPLES" \
-        --holdout-voice "$HOLDOUT_VOICE" \
-        || die "prepare_features.py failed"
-    mark_stage "$DATA/.markers/prepare_features.done"
-fi
+# 1. Features (positives + French negatives). prepare_features.py is idempotent per
+#    mmap, so it is always safe to run -- and this way a layout change takes effect.
+log "preparing features"
+python "$SCRIPTS_DIR/prepare_features.py" \
+    --samples "$SAMPLES" \
+    --holdout-voice "$HOLDOUT_VOICE" \
+    || die "prepare_features.py failed"
+log "mmap feature dirs:"
+find "$DATA/features" -maxdepth 4 -type d -name '*_mmap' 2>/dev/null | sort | sed 's/^/  /'
 
 # 2. Training config.
 log "building training config"
 python "$CONFIG_PY" --output "$CFG" --train-dir "$TRAIN_DIR" || die "config build failed"
 
 # 3. Train and quantize/convert the streaming model.
-log "training (checkpoints under $TRAIN_DIR; resumes if interrupted)"
-python -m microwakeword.model_train_eval \
+# TensorFlow's official wheels ship no sm_120 (Blackwell) kernels, so the GPU path
+# fails on the RTX 5060 (CUDA_ERROR_INVALID_PTX / note "not built with CUDA kernel
+# binaries compatible with compute capability 12.0"). Run TF training on CPU: the
+# model is tiny, feature generation is CPU-only anyway, and torch (Piper) keeps the
+# GPU. Override with TF_CUDA_VISIBLE_DEVICES if you ever have an sm_120-capable TF.
+log "training on CPU (checkpoints under $TRAIN_DIR; resumes if interrupted)"
+CUDA_VISIBLE_DEVICES="${TF_CUDA_VISIBLE_DEVICES:--1}" python -m microwakeword.model_train_eval \
     --training_config="$CFG" \
     --train 1 \
     --restore_checkpoint 1 \

@@ -44,6 +44,33 @@ for set in "${SETS[@]}"; do
     unzip -q -o "$zip" -d "$NEG_DIR/$set"
 done
 
+# Normalise the layout. MmapFeatureGenerator needs <set>/<mode>/**/*_mmap/ where <mode>
+# is training/validation/testing/validation_ambient/testing_ambient. Some archives nest
+# a single top-level folder; flatten it so <set>/training/ exists.
+for set in "${SETS[@]}"; do
+    d="$NEG_DIR/$set"
+    [ -d "$d" ] || continue
+    if [ ! -d "$d/training" ]; then
+        nested="$(find "$d" -mindepth 1 -maxdepth 3 -type d -name training -print -quit 2>/dev/null || true)"
+        if [ -n "$nested" ]; then
+            parent="$(dirname "$nested")"
+            log "flattening $set ($parent -> $d)"
+            shopt -s dotglob nullglob
+            for entry in "$parent"/*; do
+                [ -e "$entry" ] || continue
+                mv "$entry" "$d/" 2>/dev/null || true
+            done
+            shopt -u dotglob nullglob
+            rmdir -p "$parent" 2>/dev/null || true
+        fi
+    fi
+    if [ -d "$d/training" ]; then
+        ok "$set: $(find "$d" -type d -name '*_mmap' | wc -l | tr -d ' ') mmap dir(s)"
+    else
+        warn "$set: no 'training/' dir found -- inspect the archive layout"
+    fi
+done
+
 # Optional: raw background noise for positive augmentation. Populate this with
 # French TV/radio/kitchen audio to enable background mixing in
 # prepare_features.py; the pipeline runs fine without it.

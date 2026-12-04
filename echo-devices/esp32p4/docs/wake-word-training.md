@@ -45,6 +45,10 @@ make image                 # build kws:cu128 (CUDA 12.8, TF 2.18, microWakeWord,
 make all                   # fetch -> french-negatives -> background -> positives -> augment -> train(+export)
 ```
 
+> Training runs on **CPU**: TensorFlow's official wheels have no sm_120 (Blackwell) kernels, so
+> the RTX 5060 can't drive the TF step (torch / Piper TTS still use it). Feature generation is
+> CPU-only anyway.
+
 | Stage | Target | What it does |
 | --- | --- | --- |
 | Negatives (EN/noise) | `make fetch` | downloads the canonical microWakeWord feature sets (speech / no-speech / dinner-party) into `data/negative_features/` |
@@ -268,8 +272,14 @@ python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_
 python -c "import tensorflow as tf; print(tf.config.list_physical_devices('GPU'))"
 ```
 
-Both must report the RTX 5060. If TensorFlow sees no GPU, cuDNN 9 is not on the loader path — the
-`[and-cuda]` extra normally handles this, but confirm with:
+* **torch** must report the RTX 5060 (the cu128 wheels include sm_120 kernels).
+* **TensorFlow will report no GPU** on Blackwell: its official wheels ship **no sm_120
+  kernels** (tensorflow#90291 / #89272), so the PTX JIT fails with `CUDA_ERROR_INVALID_PTX`.
+  This is **expected** — wake-word **training runs on CPU** (`run_pipeline.sh` sets
+  `CUDA_VISIBLE_DEVICES=-1` for the training step). Feature generation is CPU-only anyway and
+  Piper TTS uses torch on the GPU.
+
+To confirm the CUDA libraries are present despite that:
 
 ```bash
 export LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
@@ -563,6 +573,7 @@ do not change only the firmware side.
 | `Invoke()` fails on P4 | unsupported op in the flatbuffer | `MicroMutableOpResolver` with exactly the model's ops |
 | Detection feels sluggish (~600 ms) | too much smoothing | reduce consecutive-positive-frame requirement |
 | Works in the notebook, not on device | feature framing mismatch | compare 40 ms/10 ms window-hop and mel count |
+| `CUDA_ERROR_INVALID_PTX` / `compute capability 12.0` warning during training | TensorFlow wheels lack sm_120 (Blackwell) kernels | expected — training runs on CPU (`run_pipeline.sh` sets `CUDA_VISIBLE_DEVICES=-1`) |
 
 ---
 
