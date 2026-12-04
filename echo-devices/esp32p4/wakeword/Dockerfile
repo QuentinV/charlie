@@ -19,8 +19,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     HF_HUB_ENABLE_HF_TRANSFER=0
 
-# espeak-ng is required by piper-phonemize for French grapheme->phoneme
-# conversion; unzip/wget fetch the pregenerated negative feature sets.
+# espeak-ng backs Piper's French grapheme->phoneme conversion; unzip/wget fetch
+# the pregenerated negative feature sets.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3.12 python3.12-venv python3.12-dev python3-pip \
         build-essential git curl wget unzip make cmake pkg-config \
@@ -44,10 +44,14 @@ RUN git clone https://github.com/kahrendt/microWakeWord.git /opt/microWakeWord \
  && pip install -e /opt/microWakeWord \
  && pip install "pyarrow<=24.0.0"   # apache/arrow#45214: datasets' fix is gated to <=24.0.0
 
-# Piper sample generator (TTS positives + the 'augment' pre-pass). The
-# piper-phonemize-cross wheel is the exact pin the microWakeWord notebook uses.
-# huggingface_hub downloads the canonical negative feature sets.
-RUN pip install piper-sample-generator piper-phonemize-cross==1.2.1 huggingface_hub soundfile
+# Piper sample generator (French TTS positives). The PyPI wheel omits the top-level
+# `piper_train` package (upstream bug rhasspy/piper-sample-generator#20; fix PR #21
+# unmerged), so install from the git repo and expose it via PYTHONPATH. We do NOT
+# `pip install piper-sample-generator`, which would also force its
+# `audiomentations==0.33.0` pin and downgrade the version microWakeWord needs.
+RUN git clone https://github.com/rhasspy/piper-sample-generator.git /opt/piper-sample-generator \
+ && pip install "piper-tts==1.3.0" webrtcvad huggingface_hub soundfile
+ENV PYTHONPATH=/opt/piper-sample-generator
 
 # French Piper voices used for the TTS positives. Both the .onnx and the
 # matching .onnx.json (config) are needed. Layout mirrors the HF repo:
@@ -73,4 +77,5 @@ WORKDIR /work
 RUN python -c "import torch; print('torch', torch.__version__)" \
  && python -c "import tensorflow as tf; print('tf', tf.__version__)" \
  && python -c "import microwakeword; print('microwakeword ok')" \
- && python -c "import piper_sample_generator; print('piper-sample-generator ok')"
+ && python -c "import piper_sample_generator; print('piper-sample-generator ok')" \
+ && python -c "from piper_train.vits import commons; print('piper_train ok')"
