@@ -1482,6 +1482,30 @@ CONFIG_PARTITION_TABLE_MD5=y
 # end of Partition Table
 
 #
+# ESP-NN
+#
+# default:
+# CONFIG_NN_ANSI_C is not set
+# default:
+CONFIG_NN_OPTIMIZED=y
+# default:
+CONFIG_NN_OPTIMIZATIONS=1
+# default:
+# CONFIG_NN_SKIP_NUDGE is not set
+
+#
+# Dual-core worker
+#
+# default:
+CONFIG_NN_DUAL_CORE_WORKER_STACK_SIZE=4096
+# default:
+CONFIG_NN_DUAL_CORE_WORKER_STACK_INTERNAL_FIRST=y
+# default:
+# CONFIG_NN_DUAL_CORE_WORKER_STACK_PSRAM is not set
+# end of Dual-core worker
+# end of ESP-NN
+
+#
 # Compiler options
 #
 # default:
@@ -4337,8 +4361,7 @@ CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED=y
 CONFIG_ECHO_WAKEWORD_DEFAULT_THRESHOLD_PERMILLE=900
 # default:
 # CONFIG_ECHO_WAKEWORD_VERBOSE_SCORES is not set
-CONFIG_ECHO_WAKEWORD_TEST_ENGINE=y
-CONFIG_ECHO_WAKEWORD_TEST_RMS=6000
+# CONFIG_ECHO_WAKEWORD_TEST_ENGINE is not set
 # end of echo_wakeword
 
 #
@@ -5692,6 +5715,13 @@ CONFIG_LV_BUILD_DEMOS=y
 # CONFIG_LV_USE_DEMO_HIGH_RES is not set
 # end of Demos
 # end of LVGL
+
+#
+# ESP TFLite-Micro
+#
+# default:
+CONFIG_ESP_TFLITE_MICRO_USE_ESP_NN=y
+# end of ESP TFLite-Micro
 # end of Component config
 
 # default:

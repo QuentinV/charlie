@@ -13,7 +13,12 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 */
 
 #include "kiss_fftr.h"
-#include "_kiss_fft_guts.h"
+/* Include the sibling guts header by relative path. esp-tflite-micro exports its own
+ * third_party/kissfft/_kiss_fft_guts.h on the include path (different include guard),
+ * and a bare "_kiss_fft_guts.h" here would pull that copy into namespace
+ * kissfft_fixed16 as well -> redefinition of 'struct kissfft_fixed16::kiss_fft_state'.
+ * The relative path always resolves to the vendored copy used by kiss_fft.cc. */
+#include "../_kiss_fft_guts.h"
 
 struct kiss_fftr_state{
     kiss_fft_cfg substate;

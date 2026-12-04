@@ -227,7 +227,7 @@ CONFIG_ECHO_VOICE_TTS_WARMUP_MS=1000
 # hey_charlie.tflite is flashed in the "model" partition, set
 # CONFIG_ECHO_WAKEWORD_TEST_ENGINE=n and enable CONFIG_ECHO_WAKEWORD_ENGINE_ENABLED
 # instead (see components/echo_wakeword/engines/mock_engine.cpp).
-CONFIG_ECHO_WAKEWORD_TEST_ENGINE=y
+# CONFIG_ECHO_WAKEWORD_TEST_ENGINE=n
 # 16-bit full-scale RMS a 40 ms window must exceed to count as a hit: raise it in
 # a noisy room, lower it if quiet speech is missed.
 CONFIG_ECHO_WAKEWORD_TEST_RMS=6000

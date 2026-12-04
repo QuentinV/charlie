@@ -39,7 +39,10 @@ extern "C" {
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/micro/micro_resource_variable.h"
-#include "tensorflow/lite/schema/schema_generated.h"
+/* esp-tflite-micro keeps the flatbuffer schema under tensorflow/lite/micro/schema/
+ * (not tensorflow/lite/schema/), and defines TFLITE_SCHEMA_VERSION in micro_interpreter.h
+ * (already included above). */
+#include "tensorflow/lite/micro/schema/schema_generated.h"
 
 #include "echo_wakeword.h"
 #include "echo_wakeword_tflite.h"

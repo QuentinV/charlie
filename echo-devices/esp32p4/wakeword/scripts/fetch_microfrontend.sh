@@ -27,6 +27,7 @@ FILES=(
     "${MC}/filterbank_util.h"           "${MC}/filterbank_util.cc"
     "${MC}/frontend.h"                  "${MC}/frontend.cc"
     "${MC}/frontend_util.h"             "${MC}/frontend_util.cc"
+    "${MC}/log_lut.h"                   "${MC}/log_lut.cc"
     "${MC}/log_scale.h"                 "${MC}/log_scale.cc"
     "${MC}/log_scale_util.h"            "${MC}/log_scale_util.cc"
     "${MC}/noise_reduction.h"           "${MC}/noise_reduction.cc"
@@ -35,6 +36,11 @@ FILES=(
     "${MC}/pcan_gain_control_util.h"    "${MC}/pcan_gain_control_util.cc"
     "${MC}/window.h"                    "${MC}/window.cc"
     "${MC}/window_util.h"               "${MC}/window_util.cc"
+    # kissfft fixed-16 namespace wrapper (fft.cc calls kissfft_fixed16::kiss_fftr).
+    # kiss_fft_int16.cc #includes the raw kissfft sources below, so the frontend
+    # compiles the wrapper rather than the raw files directly.
+    "${MC}/kiss_fft_common.h"
+    "${MC}/kiss_fft_int16.h"            "${MC}/kiss_fft_int16.cc"
     "kissfft/_kiss_fft_guts.h"
     "kissfft/kiss_fft.h"                "kissfft/kiss_fft.cc"
     "kissfft/tools/kiss_fftr.h"         "kissfft/tools/kiss_fftr.cc"
@@ -52,4 +58,14 @@ for f in "${FILES[@]}"; do
     fi
 done
 curl -fsSL --retry 3 "${BASE}/LICENSE" -o "${DEST}/LICENSE" || true
+
+# kissfft/tools/kiss_fftr.cc includes "_kiss_fft_guts.h" by bare name. esp-tflite-micro
+# (a dependency of the wake-word engine) also exports its own third_party/kissfft/
+# _kiss_fft_guts.h on the include path, guarded by a DIFFERENT macro; if that copy is
+# found here the fixed-16 wrapper pulls in two guts headers inside namespace
+# kissfft_fixed16 -> "redefinition of 'struct kissfft_fixed16::kiss_fft_state'".
+# Pin the include to the sibling vendored copy so both kiss_fft.cc and kiss_fftr.cc use it.
+sed -i 's|^#include "_kiss_fft_guts.h"$|#include "../_kiss_fft_guts.h"|' \
+    "${DEST}/kissfft/tools/kiss_fftr.cc"
+
 echo "[microfrontend] done: $(find "$DEST" -name '*.cc' | wc -l | tr -d ' ') .cc files"

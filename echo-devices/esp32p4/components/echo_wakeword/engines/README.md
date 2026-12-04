@@ -169,6 +169,27 @@ hop: if it exceeds 10 ms the audio path falls behind and buffers overflow upstre
 before shipping; if it is too slow, the fix is a dedicated inference task in the policy layer,
 not a bigger buffer.
 
+## Host smoke-test (laptop microphone)
+
+Before flashing the P4, prove the trained model actually fires with the *same*
+frontend the firmware uses, straight from the laptop:
+
+```bash
+python -m pip install ai-edge-litert pymicro-features sounddevice numpy scipy
+python wakeword/scripts/live_mic_test.py            # live mic
+python wakeword/scripts/live_mic_test.py --wav clip.wav
+```
+
+`wakeword/scripts/live_mic_test.py` captures the mic, converts it to the exact
+16 kHz mono int16 stream the engine consumes (mono downmix + `resample_poly`
+if the mic is not 16 kHz), runs the **same** `pymicro_features` microfrontend
+and the **same** `hey_charlie.tflite` with the same 1/25.6 scale, per-slice
+quantisation and one `Invoke()` per `stride` slices. It prints `stride`, the
+quantisation params and a live score. If "Hey Charlie" fires here but not on
+the board, the model/features are fine and the bug is on the P4 side (model
+partition, tensor arena, stride, capture-task stack/timing) — a known-good
+reference to diff against.
+
 ## Known integration issues
 
 1. **Init failure aborts the component.** `echo_wakeword.cpp` sends any engine `init()` error
