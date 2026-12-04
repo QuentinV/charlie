@@ -35,8 +35,14 @@ ENV PATH=/opt/venv/bin:$PATH
 RUN pip install --upgrade pip \
  && pip install torch torchaudio torchcodec --index-url https://download.pytorch.org/whl/cu128
 
-# TensorFlow 2.18+ ships CUDA 12.x builds; the and-cuda extra bundles cuDNN 9
+# TensorFlow 2.18+ ships CUDA 12.x builds; the and-cuda extra bundles cuDNN 9.
 RUN pip install "tensorflow[and-cuda]==2.18.*"
+
+# tensorflow[and-cuda] pins a CUDA-12.5-lineage nvidia-nccl-cu12 that predates the
+# ncclCommShrink symbol required by the torch cu128 wheels -> `import torch` fails
+# with "undefined symbol: ncclCommShrink". Reinstall the newest NCCL: torch embeds
+# it at import, while TF only uses NCCL for collectives (not at import).
+RUN pip install --upgrade "nvidia-nccl-cu12"
 
 # microWakeWord: streaming KWS pipeline used by ESPHome voice satellites.
 # Installed from source: the repo ships pyproject.toml + setup.py (no requirements.txt).
