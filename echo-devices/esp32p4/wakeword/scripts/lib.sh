@@ -51,6 +51,7 @@ fetch_url() {
 }
 
 # Marker-based stage guard so re-runs can skip finished stages.
+stage_done() { [ -f "$1" ]; }
 mark_stage() { ensure_dir "$(dirname "$1")"; date -u +%FT%TZ > "$1"; }
 
 # Count files matching a glob under a directory (0 if none).

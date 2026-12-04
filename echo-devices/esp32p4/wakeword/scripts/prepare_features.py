@@ -179,9 +179,14 @@ def main() -> int:
 
     voices = discover_voice_dirs(pos_root)
     if not voices:
-        log(f"ERROR: no <phrase>/<voice> directories under {pos_root}")
-        return 1
-    log(f"voices: {', '.join(sorted(voices))}")
+        leaves = leaf_dirs_with_wavs(pos_root)
+        if leaves:
+            log("WARN: no <phrase>/<voice> layout; using leaf dirs as one group")
+            voices = {"all": leaves}
+        else:
+            log(f"ERROR: no clip directories containing .wav under {pos_root}")
+            return 1
+    log(f"sources: {', '.join(sorted(voices))}")
 
     all_dirs = [d for dirs in voices.values() for d in dirs]
     holdout_dirs: list = []
