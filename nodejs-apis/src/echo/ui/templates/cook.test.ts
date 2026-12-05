@@ -228,14 +228,41 @@ describe('echo-cook template', () => {
             kind: 'remote',
             ttl: COOK_TIMER_TTL_MS,
         });
-        expect(bundle.vars['external.timers.lines']).toMatchObject({
-            kind: 'remote',
-            ttl: COOK_TIMER_TTL_MS,
-        });
+        // One variable per row: the contract has no repeater, so the page binds
+        // three live rows and the last five rings.
+        for (const path of [
+            'external.timers.line1',
+            'external.timers.line2',
+            'external.timers.line3',
+            'external.timers.done1',
+            'external.timers.done5',
+        ]) {
+            expect(bundle.vars[path]).toMatchObject({
+                kind: 'remote',
+                ttl: COOK_TIMER_TTL_MS,
+            });
+        }
+        expect(bundle.vars['external.timers.done6']).toBeUndefined();
         expect(bundle.vars['external.cook.title']).toMatchObject({
             kind: 'remote',
             ttl: COOK_SESSION_TTL_MS,
         });
+    });
+
+    it('binds one variable per timer row, live first and then what rang', () => {
+        const bundle = renderCookBundle({ recipes: [RECIPE] });
+        const json = JSON.stringify(pageOf(bundle, COOK_PAGES.timers));
+
+        for (const row of ['line1', 'line2', 'line3', 'done1', 'done2']) {
+            expect(json).toContain(`{{external.timers.${row}}}`);
+        }
+        // No multi-line blob: a row that is not there resolves to an empty
+        // string, so the buttons under the list never move.
+        expect(json).not.toContain('{{external.timers.lines}}');
+        // The finished rows are history: muted, and smaller than the live ones.
+        expect(json).toContain('"color":"theme.muted"');
+        expect(json.split('{{external.timers.done1}}')).toHaveLength(2);
+        expect(validateBundle(bundle).ok).toBe(true);
     });
 
     it('gives every container an explicit width', () => {

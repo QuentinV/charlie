@@ -10,8 +10,12 @@
  *
  * `conversation: false` on purpose: an announcement is not a question, so the
  * device must not open a follow-up window — the user did not ask anything.
+ *
+ * The alarm tone an announcement can start with is PCM too (`chime.ts`), for the
+ * same reason: the protocol has no tone command, only "play what I send you".
  */
 import { tts } from '../ai/tts';
+import { chimePcm } from './chime';
 import { connectedEchos } from './listen';
 import { logEcho } from './logs';
 
@@ -19,15 +23,42 @@ import { logEcho } from './logs';
  *  receives in small binary writes, and the JSON frame ends the stream. */
 const CHUNK_SIZE = 8192;
 
+/** What one announcement can be asked to do. */
+export interface AnnounceOptions {
+    /** The echo that asked for it, spoken first; every connected one otherwise. */
+    echoIp?: string;
+    /**
+     * Play the alarm tone before the sentence (a timer ringing). It is framed as
+     * the first binary writes of the same stream, and the single `playAudio`
+     * that closes it ends tone *and* speech — so the device plays the two back
+     * to back and the mic stays shut (`conversation: false`).
+     */
+    chime?: boolean;
+}
+
+/** The one socket method this module uses, so a test double is enough. */
+type EchoSocket = (typeof connectedEchos)[string];
+
+/** Frame a PCM buffer the way the firmware plays it: 8 KB binary writes. */
+function sendPcm(ws: EchoSocket, pcm: Buffer): void {
+    for (let i = 0; i < pcm.length; i += CHUNK_SIZE) {
+        ws.send(pcm.subarray(i, i + CHUNK_SIZE), { binary: true });
+    }
+}
+
 /** Speak `text` on the echo connected from `ip`. `false` when it is not there. */
-export async function speakToEcho(ip: string, text: string): Promise<boolean> {
+export async function speakToEcho(
+    ip: string,
+    text: string,
+    options?: Pick<AnnounceOptions, 'chime'>
+): Promise<boolean> {
     const ws = connectedEchos[ip];
     if (!ws) return false;
 
-    const audio = Buffer.from(await tts({ text, type: 'audio/L16' }));
-    for (let i = 0; i < audio.length; i += CHUNK_SIZE) {
-        ws.send(audio.subarray(i, i + CHUNK_SIZE), { binary: true });
-    }
+    // The tone first, then TTS, in one stream: the sentence starts the moment
+    // the alarm stops, which is what makes it read as "ding — les pâtes".
+    if (options?.chime) sendPcm(ws, chimePcm());
+    sendPcm(ws, Buffer.from(await tts({ text, type: 'audio/L16' })));
     ws.send(JSON.stringify({ c: 'playAudio', conversation: false }));
     // A timer rings unattended: a hiccup on the activity log must never turn
     // into an unhandled rejection (which Node throws on by default).
@@ -46,18 +77,19 @@ export async function speakToEcho(ip: string, text: string): Promise<boolean> {
  */
 export async function announce(
     text: string,
-    options?: { echoIp?: string }
+    options?: AnnounceOptions
 ): Promise<number> {
     const origin = options?.echoIp;
+    const chime = options?.chime;
 
     if (origin && connectedEchos[origin]) {
-        return (await speakToEcho(origin, text)) ? 1 : 0;
+        return (await speakToEcho(origin, text, { chime })) ? 1 : 0;
     }
 
     let spoken = 0;
     for (const ip of Object.keys(connectedEchos)) {
         try {
-            if (await speakToEcho(ip, text)) spoken++;
+            if (await speakToEcho(ip, text, { chime })) spoken++;
         } catch (e) {
             console.log(`[announce] ${ip} failed:`, e);
         }

@@ -56,6 +56,19 @@ export const COOK_MAX_STEPS = 24;
 export const COOK_TIMER_TTL_MS = 1000;
 export const COOK_SESSION_TTL_MS = 5000;
 
+/**
+ * Timer rows the `timers` page binds. Live ones first, then what already rang:
+ * five finished rows at 16 px fit under the live ones on the 800x1280 panel
+ * with the buttons still reachable, and a cook glancing at the screen after a
+ * ring finds "Pates - fini 12:34" without asking.
+ *
+ * Mirrored in `echo/ui/vars.ts` (which resolves them): the template cannot
+ * import it without closing an import cycle (`cook/session.ts` already imports
+ * this file), so `vars.test.ts` asserts the two sets of paths match exactly.
+ */
+const TIMER_LIVE_ROWS = 3;
+const TIMER_DONE_ROWS = 5;
+
 /** Warm kitchen palette; `radius` is a number, so it resolves to pixels. */
 export const COOK_THEME: UiTheme = {
     bg: '#0F1216',
@@ -177,14 +190,28 @@ function rule(): string {
  *
  * Declaring them explicitly is what sets their ttl: the timers must tick, the
  * session title/progress only changes when a page is published behind it.
+ *
+ * The timer rows are one variable each (`line1..3` for the live ones,
+ * `done1..5` for the last rings) because the contract has no repeater widget:
+ * a row that does not exist resolves to an empty string, and an empty span
+ * draws nothing. The counts are mirrored in `echo/ui/vars.ts`, which produces
+ * exactly these paths — `vars.test.ts` asserts the two never drift.
  */
 function varMeta(): string {
     const declare = (path: string, ttl: number) =>
         `<meta name="ui-var" data-path="${path}" data-kind="remote" data-type="string" data-ttl="${ttl}">`;
-    return [
+    const timerVars = [
         declare('external.timers.summary', COOK_TIMER_TTL_MS),
-        declare('external.timers.lines', COOK_TIMER_TTL_MS),
         declare('external.timers.count', COOK_TIMER_TTL_MS),
+    ];
+    for (let i = 0; i < TIMER_LIVE_ROWS; i += 1) {
+        timerVars.push(declare(`external.timers.line${i + 1}`, COOK_TIMER_TTL_MS));
+    }
+    for (let i = 0; i < TIMER_DONE_ROWS; i += 1) {
+        timerVars.push(declare(`external.timers.done${i + 1}`, COOK_TIMER_TTL_MS));
+    }
+    return [
+        ...timerVars,
         declare('external.cook.title', COOK_SESSION_TTL_MS),
         declare('external.cook.progress', COOK_SESSION_TTL_MS),
     ].join('');
@@ -244,17 +271,41 @@ function recipesPage(recipes: CookRecipeCard[]): string {
     );
 }
 
-/** Active timers: the live list, two quick starts and cancellation. */
+/**
+ * Active timers: the live list, what already rang, two quick starts and
+ * cancellation.
+ *
+ * Every row is its own variable and an absent row is an empty string, so the
+ * page never reflows with the number of timers — the `+5`/`+10` buttons stay
+ * where the finger remembers them. The finished rows are muted on purpose: they
+ * are history, not something to act on, and the *last* one is the answer to
+ * "which timer just went off?" once the sentence has been heard and forgotten.
+ */
 function timersPage(): string {
+    const liveRows = Array.from(
+        { length: TIMER_LIVE_ROWS },
+        (_unused, index) =>
+            `<span data-size="24" data-w="100%">{{external.timers.line${index + 1}}}</span>`
+    ).join('');
+    const doneRows = Array.from(
+        { length: TIMER_DONE_ROWS },
+        (_unused, index) =>
+            `<span data-size="16" data-color="theme.muted" data-w="100%">{{external.timers.done${
+                index + 1
+            }}}</span>`
+    ).join('');
+
     return page(
         COOK_PAGES.timers,
         'main',
         'Minuteurs',
         [
             '<h2>Minuteurs</h2>',
-            '<div data-w="100%" data-grow="1" data-valign="middle" data-gap="8">',
-            '<span data-size="28" data-w="100%">{{external.timers.lines}}</span>',
-            '</div>',
+            // A fixed-height block: the rows never move, whatever rang or not.
+            `<div data-w="100%" data-gap="8">${liveRows}</div>`,
+            rule(),
+            `<div data-w="100%" data-gap="4">${doneRows}</div>`,
+            '<div data-w="100%" data-grow="1"></div>',
             '<div data-w="100%" data-flex="row" data-gap="12">',
             button(
                 '+ 5 min',

@@ -1,4 +1,10 @@
-import { listTimers } from '../../skills/timers/service';
+import { shortDuration } from '../../skills/cook/steps';
+import {
+    FinishedTimer,
+    lastFinishedTimers,
+    listTimers,
+    TIMER_HISTORY,
+} from '../../skills/timers/service';
 import { getSession } from '../cook/session';
 import { loadDevice, resolveDeviceProperty } from '../screensUpdates';
 
@@ -43,33 +49,86 @@ function clipValue(value: string): string {
     return value.length <= VALUE_MAX ? value : `${value.slice(0, VALUE_MAX - 3)}...`;
 }
 
+/**
+ * Live timer rows the timers page prints (`external.timers.line1..3`).
+ *
+ * Kept in step with the page itself by the cross-check in `vars.test.ts` — the
+ * template cannot import this file (`cook/session.ts` imports the template, so
+ * the edge would close a cycle), and the test asserts that the paths resolved
+ * here are exactly the ones the bundle declares.
+ */
+const TIMER_LIVE_ROWS = 3;
+
+const pad2 = (value: number): string => String(value).padStart(2, '0');
+
 /** `4:32`, `1:02:03` — a countdown as the panel prints it. */
 export function clockOf(remainingMs: number): string {
     const total = Math.max(0, Math.round(Number(remainingMs) / 1000));
     const hours = Math.floor(total / 3600);
     const minutes = Math.floor((total % 3600) / 60);
     const seconds = total % 60;
-    const pad = (value: number) => String(value).padStart(2, '0');
-    return hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+    return hours
+        ? `${hours}:${pad2(minutes)}:${pad2(seconds)}`
+        : `${minutes}:${pad2(seconds)}`;
 }
 
 /**
- * The live `external.timers.*` values.
+ * `12:34` — the wall clock of a ring, in the brain's local time.
  *
- * `summary` is one line for a strip ("Pates 4:32 · Four 12:10"), `lines` is the
- * same list one timer per line for the timers page. Both are plain text on
- * purpose: the device has no way to iterate a list, and formatting is free here.
+ * Hand-rolled rather than `toLocaleTimeString`: the panel wants a fixed
+ * `HH:MM` whatever the locale, and a test must not depend on the CI machine's
+ * ICU data.
+ */
+export function clockTime(at: number): string {
+    const date = new Date(at);
+    return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/** A finished timer as one row: `Pates - fini 12:34`, or its delay unnamed. */
+function finishedLine(timer: FinishedTimer): string {
+    const name = timer.label || `Minuteur ${shortDuration(timer.durationMs)}`;
+    return `${name} - fini ${clockTime(timer.firedAt)}`;
+}
+
+/**
+ * The `external.timers.*` values.
+ *
+ * The device has no repeater widget and cannot iterate a list, so every row the
+ * panel prints is its own variable — `line1..3` for the live timers and
+ * `done1..5` for the last rings — and a row that does not exist is the empty
+ * string (an empty span draws nothing). Values are plain text on purpose:
+ * formatting is free here, the panel does no arithmetic.
+ *
+ * `summary` is one line for the strips on the home and step pages, and it only
+ * ever carries **live** timers: a finished one has nothing left to count down.
  */
 export function timerValues(): Record<string, string> {
-    const timers = listTimers();
-    const lines = timers
-        .slice(0, 3)
+    const live = listTimers();
+    const done = lastFinishedTimers().slice(0, TIMER_HISTORY);
+
+    const liveTexts = live
+        .slice(0, TIMER_LIVE_ROWS)
         .map((timer) => `${timer.label || 'Minuteur'} ${clockOf(timer.remainingMs)}`);
-    return {
-        'external.timers.summary': clipValue(lines.join(' · ')),
-        'external.timers.lines': clipValue(lines.join('\n')),
-        'external.timers.count': String(timers.length),
+
+    const values: Record<string, string> = {
+        'external.timers.summary': clipValue(liveTexts.join(' · ')),
+        'external.timers.count': String(live.length),
     };
+
+    // With nothing live and nothing finished the page would be blank: say so
+    // once, in the first live row.
+    const rows = [...liveTexts];
+    if (rows.length === 0 && done.length === 0) rows.push('Aucun minuteur');
+    for (let i = 0; i < TIMER_LIVE_ROWS; i += 1) {
+        values[`external.timers.line${i + 1}`] = clipValue(rows[i] ?? '');
+    }
+
+    for (let i = 0; i < TIMER_HISTORY; i += 1) {
+        const timer = done[i];
+        values[`external.timers.done${i + 1}`] = timer ? clipValue(finishedLine(timer)) : '';
+    }
+
+    return values;
 }
 
 /**

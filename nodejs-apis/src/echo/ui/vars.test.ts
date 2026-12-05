@@ -1,6 +1,7 @@
 import { loadDevice, resolveDeviceProperty } from '../screensUpdates';
-import { clockOf, parseDeviceVarPath, resolveVars } from './vars';
+import { clockOf, parseDeviceVarPath, resolveVars, timerValues } from './vars';
 import { openSession, resetCookForTest } from '../cook/session';
+import { renderCookBundle } from './templates/cook';
 
 jest.mock('../screensUpdates', () => ({
     loadDevice: jest.fn(),
@@ -9,10 +10,14 @@ jest.mock('../screensUpdates', () => ({
 
 jest.mock('../../skills/timers/service', () => ({
     listTimers: jest.fn(() => []),
+    lastFinishedTimers: jest.fn(() => []),
+    TIMER_HISTORY: 5,
 }));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const timers = require('../../skills/timers/service').listTimers as jest.Mock;
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const finished = require('../../skills/timers/service').lastFinishedTimers as jest.Mock;
 
 const load = loadDevice as unknown as jest.Mock;
 const resolve = resolveDeviceProperty as unknown as jest.Mock;
@@ -100,6 +105,7 @@ describe('timer and cook variables', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         timers.mockReturnValue([]);
+        finished.mockReturnValue([]);
         resetCookForTest();
     });
 
@@ -117,16 +123,74 @@ describe('timer and cook variables', () => {
 
         const result = await resolveVars([
             'external.timers.summary',
-            'external.timers.lines',
+            'external.timers.line1',
+            'external.timers.line2',
             'external.timers.count',
         ]);
         expect(result.values['external.timers.summary']).toBe(
             'Pates 4:32 · Minuteur 1:02:03'
         );
-        expect(result.values['external.timers.lines']).toBe(
-            'Pates 4:32\nMinuteur 1:02:03'
-        );
+        expect(result.values['external.timers.line1']).toBe('Pates 4:32');
+        expect(result.values['external.timers.line2']).toBe('Minuteur 1:02:03');
         expect(result.values['external.timers.count']).toBe('2');
+    });
+
+    it('binds one row per timer, and a missing row is empty', async () => {
+        timers.mockReturnValue([{ id: '1', label: 'Pates', remainingMs: 272000 }] as any[]);
+
+        const result = await resolveVars([
+            'external.timers.line1',
+            'external.timers.line2',
+            'external.timers.line3',
+            'external.timers.done1',
+        ]);
+        expect(result.values['external.timers.line1']).toBe('Pates 4:32');
+        // An absent row is the empty string: an empty span draws nothing, and
+        // the page keeps its shape whatever the number of timers.
+        expect(result.values['external.timers.line2']).toBe('');
+        expect(result.values['external.timers.line3']).toBe('');
+        expect(result.values['external.timers.done1']).toBe('');
+    });
+
+    it('says so when nothing is cooking and nothing rang', async () => {
+        const result = await resolveVars([
+            'external.timers.line1',
+            'external.timers.summary',
+        ]);
+        expect(result.values['external.timers.line1']).toBe('Aucun minuteur');
+        // The strips on the home and step pages only ever carry live timers.
+        expect(result.values['external.timers.summary']).toBe('');
+    });
+
+    it('prints what rang under the live timers, most recent first', async () => {
+        const firedAt = new Date(2026, 0, 1, 12, 34).getTime();
+        finished.mockReturnValue([
+            { label: 'Pates', durationMs: 600000, firedAt },
+            { durationMs: 90000, firedAt: firedAt - 60000 },
+        ]);
+
+        const result = await resolveVars([
+            'external.timers.done1',
+            'external.timers.done2',
+            'external.timers.done3',
+        ]);
+        expect(result.values['external.timers.done1']).toBe('Pates - fini 12:34');
+        // An unnamed timer is named after its delay: the ring had nothing else.
+        expect(result.values['external.timers.done2']).toBe(
+            'Minuteur 1 min - fini 12:33'
+        );
+        expect(result.values['external.timers.done3']).toBe('');
+    });
+
+    it('resolves exactly the timer rows the cook page declares', async () => {
+        // The template and the resolver cannot import each other (the cooking
+        // session already imports the template), so the paths are the contract:
+        // a variable the page binds must resolve, and nothing else.
+        const bundle = renderCookBundle({ recipes: [] });
+        const bound = Object.keys(bundle.vars)
+            .filter((path) => path.startsWith('external.timers.'))
+            .sort();
+        expect(Object.keys(timerValues()).sort()).toEqual(bound);
     });
 
     it('says so when nothing is cooking', async () => {

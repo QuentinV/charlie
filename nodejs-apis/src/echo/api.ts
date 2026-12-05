@@ -54,13 +54,33 @@ function deviceMac(id: string): string {
 }
 
 /**
- * Variable paths of a `/ui/vars` request. Accepts the repeated form the device
- * uses (`?p=a&p=b`) and a comma-separated list (`?p=a,b`) for manual calls.
+ * Variable paths of a `/ui/vars` request. The device posts its batch as a JSON
+ * body (`{paths:[…]}`) because a query string has a URL budget a full batch
+ * overflows — the paths past the cut were never asked. A manual caller may
+ * still use the repeated form (`?p=a&p=b`) or a comma-separated list (`?p=a,b`).
  */
-function parseVarPaths(query: any): string[] {
-    const raw = query?.p ?? query?.paths ?? query?.path;
+function parseVarPaths(query: any, body?: any): string[] {
+    const raw =
+        (Array.isArray(body) ? body : undefined) ??
+        body?.paths ??
+        body?.p ??
+        body?.path ??
+        query?.p ??
+        query?.paths ??
+        query?.path;
     const list = Array.isArray(raw) ? raw : raw ? String(raw).split(',') : [];
     return list.map((value: any) => String(value).trim()).filter(Boolean);
+}
+
+/** Answer one `/ui/vars` batch (GET or POST share this). */
+async function answerVarPaths(id: string, paths: string[]): Promise<object> {
+    if (paths.length === 0) {
+        return { values: {}, missing: [], unsupported: [] };
+    }
+    const mac = deviceMac(id);
+    const resolved = await resolveVars(paths, { mac });
+    const revision = await getUiRevision(mac);
+    return { ...resolved, rev: revision?.rev ?? 0 };
 }
 
 const routes: RestApis = {
@@ -323,20 +343,18 @@ const routes: RestApis = {
             },
         },
     },
-    // Batch variable resolution: `?p=external.devices.Chambre.state&p=…`.
+    // Batch variable resolution. The device POSTs `{paths:[…]}`: a `?p=…&p=…`
+    // query string overflows the request line for a full batch, and the paths
+    // past the cut were never asked for (they stayed `{{external.…}}` on the
+    // panel). GET with `?p=` stays for manual calls and older firmware.
     'echo/:id/ui/vars': {
         get: {
-            handler: async ({ params, query }) => {
-                const paths = parseVarPaths(query);
-                if (paths.length === 0) {
-                    return { values: {}, missing: [], unsupported: [] };
-                }
-                const resolved = await resolveVars(paths, {
-                    mac: deviceMac(params.id),
-                });
-                const revision = await getUiRevision(deviceMac(params.id));
-                return { ...resolved, rev: revision?.rev ?? 0 };
-            },
+            handler: async ({ params, query }) =>
+                answerVarPaths(params.id, parseVarPaths(query)),
+        },
+        post: {
+            handler: async ({ params, query, body }) =>
+                answerVarPaths(params.id, parseVarPaths(query, body)),
         },
     },
     // `call` actions from the device. Always answers 200 with `{ok,…}` so the

@@ -43,7 +43,7 @@ static const char *TAG = "es_fetch";
  *
  *   GET  /api/echo/<dashed-mac>/ui/rev        revision poll
  *   GET  /api/echo/<dashed-mac>/ui            the bundle
- *   GET  /api/echo/<dashed-mac>/ui/vars       variables
+ *   POST /api/echo/<dashed-mac>/ui/vars       variables, batched in a body
  *   POST /api/echo/<dashed-mac>/ui/actions    `call` actions
  *
  * The prefix lives in one place here (echo_ota already spells it out in
@@ -53,7 +53,8 @@ static const char *TAG = "es_fetch";
 #define ES_API_PREFIX      "/api"
 #define ES_ROUTE_REV       ES_API_PREFIX "/echo/%s/ui/rev"
 #define ES_ROUTE_BUNDLE    ES_API_PREFIX "/echo/%s/ui"
-#define ES_ROUTE_VARS      ES_API_PREFIX "/echo/%s/ui/vars?"
+/* A POST body has no URL budget: see `refresh_remote_vars()`. */
+#define ES_ROUTE_VARS      ES_API_PREFIX "/echo/%s/ui/vars"
 #define ES_ROUTE_ACTION    ES_API_PREFIX "/echo/%s/ui/actions"
 
 typedef struct {
@@ -152,8 +153,19 @@ static esp_err_t http_perform(esp_http_client_method_t method, const char *path,
         return ESP_ERR_INVALID_STATE;
     }
 
-    char url[224];
-    snprintf(url, sizeof(url), "http://%s:%u%s", ip,
+    /* A URL is `http://` + the stored host + `:` + the port + the route. A
+     * batch of variables makes the route as long as the paths it carries, so
+     * this buffer is sized from the path instead of a fixed 224 bytes: a
+     * snprintf() into a short buffer drops the tail of the p-list in silence,
+     * and every path past the cut is never asked for — it stays
+     * `{{external.…}}` on the panel for the lifetime of the bundle. */
+    const size_t need = strlen(ip) + 7 /* http:// */ + 6 /* :9300 */ +
+                        strlen(path) + 1 /* \0 */;
+    char *url = (char *)malloc(need);
+    if (url == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    snprintf(url, need, "http://%s:%u%s", ip,
              (unsigned)CONFIG_ECHO_SCREEN_HTTP_PORT, path);
 
     esp_http_client_config_t cfg = {
@@ -169,6 +181,7 @@ static esp_err_t http_perform(esp_http_client_method_t method, const char *path,
 
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (client == NULL) {
+        free(url);
         return ESP_FAIL;
     }
 
@@ -186,6 +199,7 @@ static esp_err_t http_perform(esp_http_client_method_t method, const char *path,
         ctx->status = esp_http_client_get_status_code(client);
     }
     esp_http_client_cleanup(client);
+    free(url);
     return err;
 }
 
@@ -363,15 +377,55 @@ static void refresh_remote_vars(void)
     char id[32];
     device_id(id, sizeof(id));
 
-    char query[1200];
-    size_t off = (size_t)snprintf(query, sizeof(query), ES_ROUTE_VARS, id);
-    for (size_t i = 0; i < count && off + 1 < sizeof(query); i++) {
-        off += (size_t)snprintf(query + off, sizeof(query) - off, "p=%s&",
-                                paths[i] != NULL ? paths[i] : "");
+    char route[96];
+    snprintf(route, sizeof(route), ES_ROUTE_VARS, id);
+
+    /* The batch travels as a JSON body, not as a `?p=…&p=…` query string: the
+     * request line is one buffer, and a p-list long enough to carry every
+     * declared variable does not fit in it — the paths past the cut were never
+     * asked for, so they stayed `{{external.…}}` on the panel for the lifetime
+     * of the bundle. A body has no such budget: the whole batch is always
+     * asked, whole, in one request. */
+    const size_t cap  = 48 + count * (ES_VAR_PATH_MAX + 6);
+    char        *body = (char *)malloc(cap);
+    if (body == NULL) {
+        es_vars_mark_remote_stale(true);
+        return;
+    }
+
+    size_t off = (size_t)snprintf(body, cap, "{\"paths\":[");
+    size_t sent = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *path = paths[i] != NULL ? paths[i] : "";
+        if (path[0] == '\0') {
+            continue;
+        }
+        if (strpbrk(path, "\"\\") != NULL) {
+            /* A path that cannot be spelled in JSON is not asked; it is blanked
+             * rather than left to fall back to the literal `{{…}}` name. */
+            es_vars_set_remote(path, "", true);
+            continue;
+        }
+        int n = snprintf(body + off, cap - off, "%s\"%s\"", sent > 0 ? "," : "", path);
+        if (n < 0 || (size_t)n + 1 > cap - off) {
+            break; /* the buffer is sized for the whole batch: never split one */
+        }
+        off += (size_t)n;
+        sent++;
+    }
+    if (sent == 0) {
+        free(body);
+        return; /* nothing spellable: no request at all */
+    }
+    int tail = snprintf(body + off, cap - off, "]}");
+    if (tail < 0 || (size_t)tail + 1 > cap - off) {
+        free(body);
+        return;
     }
 
     http_ctx_t ctx = {0};
-    esp_err_t  err = http_perform(HTTP_METHOD_GET, query, NULL, &ctx);
+    esp_err_t  err = http_perform(HTTP_METHOD_POST, route, body, &ctx);
+    free(body);
     if (err != ESP_OK || ctx.status != 200 || ctx.body == NULL) {
         es_vars_mark_remote_stale(true);
         free(ctx.body);
@@ -403,11 +457,19 @@ static void refresh_remote_vars(void)
         }
     }
 
-    /* Paths the server could not resolve are dimmed until the next answer. */
-    const cJSON *missing = cJSON_GetObjectItemCaseSensitive(root, "missing");
-    if (cJSON_IsArray(missing)) {
+    /* A path the server could not resolve is dimmed until it answers again; a
+     * path the server will never resolve (`core.*`, a timer/cook key it does not
+     * publish, an unparseable name) is blanked the same way. Neither may stay
+     * unresolved: an unresolved binding falls back to the literal
+     * `{{external.…}}`, which is exactly what a panel must never show. */
+    static const char *const kBlanked[] = {"missing", "unsupported"};
+    for (size_t k = 0; k < sizeof(kBlanked) / sizeof(kBlanked[0]); k++) {
+        const cJSON *list = cJSON_GetObjectItemCaseSensitive(root, kBlanked[k]);
+        if (!cJSON_IsArray(list)) {
+            continue;
+        }
         const cJSON *item = NULL;
-        cJSON_ArrayForEach(item, missing) {
+        cJSON_ArrayForEach(item, list) {
             if (cJSON_IsString(item)) {
                 es_vars_set_remote(item->valuestring, "", true);
             }

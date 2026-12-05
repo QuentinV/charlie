@@ -44,7 +44,7 @@ v1 has no shared secret. Charlie mounts **every** REST route under `/api`
 | --- | --- | --- |
 | `GET` | `/api/echo/:id/ui/rev` | Cheap poll: `{ rev, hash, pages }`. |
 | `GET` | `/api/echo/:id/ui` | The bundle. `ETag` = bundle hash; `304` when unchanged. |
-| `GET` | `/api/echo/:id/ui/vars?p=…` | Batch-resolve `external.*` variables. |
+| `POST` | `/api/echo/:id/ui/vars` | Batch-resolve `external.*` variables: `{ paths: […] }`. |
 | `POST` | `/api/echo/:id/ui/actions` | A `call` action: `{ action, params }`. |
 | `PUT` | `/api/echo/:id/ui` | Publish a bundle (JSON). |
 | `PUT` | `/api/echo/:id/ui/html` | Publish from HTML (compiled on Charlie). |
@@ -233,8 +233,15 @@ Variables are declared in the bundle so the device knows how to resolve them:
 * `kind: "local"` — `core.*`. The device owns the value. The owning component
   registers a getter at init (sensors, display, Wi-Fi); the store calls it when
   its TTL elapses. Nothing is polled over the network.
-* `kind: "remote"` — `external.*`. Charlie resolves it. The device batches the due
-  paths into one `GET /ui/vars?p=…` request and caches the answers for `ttl` ms.
+* `kind: "remote"` — `external.*`. Charlie resolves it. The device posts the due
+  paths as **one JSON body** (`{ "paths": […] }`) and caches the answers for `ttl` ms.
+  A body and not a `?p=…&p=…` query string: the request line is a single buffer,
+  and a batch long enough to carry every declared variable does not fit it, so the
+  tail used to be cut in silence — and every binding past the cut stayed
+  `{{external.…}}` on the panel for the lifetime of the bundle. A path the answer
+  lists as `missing` (not resolvable now) or `unsupported` (never) is **blanked**,
+  never left unresolved, because the fallback of an unresolved binding is that
+  literal name.
   A failed fetch marks every `external.*` value stale and retries on the next wake;
   the fetch loop never runs faster than `CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS`.
 
@@ -271,7 +278,7 @@ A value written from another task (an HTTP answer, an action) only raises that
 variable's `dirty` flag; `es_vars_tick()` drains the flags on the UI task, inside
 the LVGL lock. **One flag per variable — not one pending path for the whole store —
 is what lets a batch through**: `es_vars_set_remote()` runs once per value of a
-`GET /ui/vars` answer, so a single slot kept only the last value of the batch and
+`POST /ui/vars` answer, so a single slot kept only the last value of the batch and
 left the other widgets on a stale string until their value happened to move again.
 The tick then re-renders only what a panel is showing, and a page that comes back
 on screen re-applies its own bindings (`show_page()`), so a value that moved while
@@ -519,7 +526,7 @@ compiled from the household's state on every publish.
 | `home` | main | clock, "recette en cours", the live timers, the way in |
 | `recipes` | main | the 12 most recent recipes; tapping one calls `cook.open` |
 | `cook-01`…`cook-NN` | main | one screen per step: progress, the step, "ensuite :", the step's timer, Précédent/Suivant/Terminer |
-| `timers` | main | the live timers, `+5`/`+10 min`, cancel next/all |
+| `timers` | main | the live timers (3 fixed rows), the last 5 rings muted under a rule, `+5`/`+10 min`, cancel next/all |
 | `finished` | main | the recap: total time, per-step time, timers used, what the cook said, `Aux courses` / `Refaire` / `Accueil` |
 | `ingredients` | aux | the ingredient lines (16 px, one per line, wrapping) |
 | `aux-done` | aux | headline of the recap |
@@ -533,8 +540,9 @@ last screen rather than dropped.
 
 | Path | ttl | Value |
 | --- | --- | --- |
-| `external.timers.summary` | 2000 | `Pates 4:32 · Four 12:10` |
-| `external.timers.lines` | 2000 | the same, one timer per line |
+| `external.timers.summary` | 2000 | `Pates 4:32 · Four 12:10` (live only) |
+| `external.timers.line1`…`line3` | 2000 | one live timer per row, empty when there is none — `Aucun minuteur` when nothing is live *and* nothing rang |
+| `external.timers.done1`…`done5` | 2000 | the last rings, most recent first: `Pates - fini 12:34` (muted rows), empty when absent |
 | `external.timers.count` | 2000 | number of live timers |
 | `external.cook.title` | 5000 | the recipe on screen, or "Aucune recette en cours" |
 | `external.cook.progress` | 5000 | `2/6` |

@@ -2,9 +2,11 @@ import { announce } from '../../../echo/announce';
 import { MAX_TIMER_MS } from '../service.logic';
 import {
     cancelTimer,
+    lastFinishedTimers,
     listTimers,
     newTimer,
     resetTimersForTest,
+    TIMER_HISTORY,
 } from '../service';
 
 jest.mock('../../../echo/announce', () => ({
@@ -64,8 +66,11 @@ describe('timers', () => {
 
         jest.advanceTimersByTime(1000);
 
+        // `chime: true` is the difference between a spoken note and an oven
+        // alarm: the tone plays first, then the sentence.
         expect(mockAnnounce).toHaveBeenCalledWith(expect.any(String), {
             echoIp: '192.168.1.10',
+            chime: true,
         });
     });
 
@@ -147,5 +152,34 @@ describe('timers', () => {
 
         expect(cancelTimer()).toHaveLength(0);
         expect(listTimers()).toHaveLength(1);
+    });
+
+    test('keeps what rang for the kitchen panel, most recent first', () => {
+        newTimer({ durationMs: 600000, label: 'Pates' });
+
+        jest.advanceTimersByTime(600000);
+
+        expect(lastFinishedTimers()).toEqual([
+            { label: 'Pates', durationMs: 600000, firedAt: expect.any(Number) },
+        ]);
+    });
+
+    test('a cancelled timer never shows up as finished', () => {
+        newTimer({ durationMs: 60000, label: 'the' });
+        cancelTimer('the');
+
+        expect(lastFinishedTimers()).toEqual([]);
+    });
+
+    test('keeps only the last rings', () => {
+        for (let i = 0; i < TIMER_HISTORY + 2; i += 1) {
+            newTimer({ durationMs: 1000, label: `m${i}` });
+            jest.advanceTimersByTime(1000);
+        }
+
+        const kept = lastFinishedTimers();
+        expect(kept).toHaveLength(TIMER_HISTORY);
+        // Newest first: the panel prints row 1 as the timer that just went off.
+        expect(kept.map((timer) => timer.label)).toEqual(['m6', 'm5', 'm4', 'm3', 'm2']);
     });
 });

@@ -16,7 +16,7 @@
  *
  *   GET  /api/echo/<id>/ui/rev      revision poll (every 30 s)
  *   GET  /api/echo/<id>/ui          the bundle (ETag = its hash)
- *   GET  /api/echo/<id>/ui/vars     `external.*` values, batched
+ *   POST /api/echo/<id>/ui/vars     `external.*` values, batched in a JSON body
  *   POST /api/echo/<id>/ui/actions  `call` actions, the only inbound traffic
  */
 #pragma once

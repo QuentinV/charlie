@@ -78,8 +78,8 @@
         "cancelledLabel": "C'est annulé, ton minuteur pour %{label} est supprimé.",
         "cancelledWhich": "Tu as %{count} minuteurs : %{items}. Dis-moi lequel annuler.",
         "cancelledNone": "Je n'ai pas trouvé ce minuteur.",
-        "fired": "Ding ! Ton minuteur de %{duration} est terminé.",
-        "firedLabel": "Ding ! Ton minuteur pour %{label} est terminé.",
+        "fired": "Ton minuteur de %{duration} est terminé.",
+        "firedLabel": "Ton minuteur pour %{label} est terminé.",
         "tooLong": "Un minuteur ne peut pas dépasser %{duration}."
     },
     "vision": {

@@ -1,4 +1,5 @@
 import { announce, speakToEcho } from '../announce';
+import { chimePcm } from '../chime';
 import { connectedEchos } from '../listen';
 import { tts } from '../../ai/tts';
 
@@ -63,6 +64,49 @@ describe('announce', () => {
     test('does not talk to a device that is not connected', async () => {
         expect(await speakToEcho('192.168.1.99', 'Bonjour')).toBe(false);
         expect(mockTts).not.toHaveBeenCalled();
+    });
+
+    test('plays the alarm tone before the sentence when asked', async () => {
+        mockTts.mockImplementation(async () => pcm(4));
+        const ws = fakeSocket();
+        connectedEchos['192.168.1.20'] = ws;
+
+        await speakToEcho('192.168.1.20', 'Minuteur termine', { chime: true });
+
+        // One stream: the tone, whole, then the speech. A single `playAudio`
+        // closes both, so the device plays them back to back.
+        const frames = binaryFrames(ws);
+        expect(Buffer.concat(frames).equals(Buffer.concat([chimePcm(), Buffer.alloc(4)]))).toBe(
+            true
+        );
+        const json = ws.send.mock.calls
+            .filter((call: any[]) => !call[1]?.binary)
+            .map((call: any[]) => JSON.parse(call[0]));
+        expect(json).toEqual([{ c: 'playAudio', conversation: false }]);
+    });
+
+    test('speaks alone without the flag (an announcement is not an alarm)', async () => {
+        const ws = fakeSocket();
+        connectedEchos['192.168.1.20'] = ws;
+
+        await speakToEcho('192.168.1.20', 'Bonjour');
+
+        expect(binaryFrames(ws)).toHaveLength(1);
+    });
+
+    test('rings every connected echo with the tone when there is no origin', async () => {
+        const first = fakeSocket();
+        const second = fakeSocket();
+        connectedEchos['192.168.1.20'] = first;
+        connectedEchos['192.168.1.21'] = second;
+
+        expect(await announce('Minuteur termine', { chime: true })).toBe(2);
+
+        for (const ws of [first, second]) {
+            expect(ws.send.mock.calls.filter((call: any[]) => call[1]?.binary).length).toBeGreaterThan(
+                1
+            );
+        }
     });
 
     test('answers the echo that asked, not the whole house', async () => {

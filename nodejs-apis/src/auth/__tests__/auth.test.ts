@@ -307,7 +307,11 @@ describe('auth gate', () => {
         // What echo_screen_fetch.cpp calls (firmware, no token possible).
         expect(isPublicRoute('GET', `/api/echo/${id}/ui/rev`)).toBe(true);
         expect(isPublicRoute('GET', `/api/echo/${id}/ui`)).toBe(true);
+        // The variable batch is posted (`{paths:[…]}`): a `?p=…&p=…` query
+        // string overflows the request line for a full batch. GET stays
+        // accepted for manual calls and older firmware.
         expect(isPublicRoute('GET', `/api/echo/${id}/ui/vars`)).toBe(true);
+        expect(isPublicRoute('POST', `/api/echo/${id}/ui/vars`)).toBe(true);
         expect(isPublicRoute('POST', `/api/echo/${id}/ui/actions`)).toBe(true);
         // Trailing slash is normalised by the gate.
         expect(isPublicRoute('GET', `/api/echo/${id}/ui/rev/`)).toBe(true);
@@ -316,6 +320,8 @@ describe('auth gate', () => {
         expect(isPublicRoute('PUT', `/api/echo/${id}/ui`)).toBe(false);
         expect(isPublicRoute('PUT', `/api/echo/${id}/ui/html`)).toBe(false);
         expect(isPublicRoute('POST', `/api/echo/${id}/ui/rollback`)).toBe(false);
+        // Only `/ui/vars` accepts a POST body: the poll routes stay GET.
+        expect(isPublicRoute('POST', `/api/echo/${id}/ui/rev`)).toBe(false);
         expect(isPublicRoute('DELETE', `/api/echo/${id}/ui`)).toBe(false);
         expect(isPublicRoute('POST', `/api/echo/${id}/versions`)).toBe(false);
         // The device routes are the /api ones: no bare alias exists.

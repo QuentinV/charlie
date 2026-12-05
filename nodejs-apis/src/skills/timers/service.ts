@@ -9,6 +9,12 @@
  * When one expires, the announcement is pushed to the echo that asked for it,
  * or to every connected echo when there is no origin device (a timer set from
  * the browser, by the agent or by an automation). See `echo/announce.ts`.
+ *
+ * A ring is an **oven alarm**, not a spoken word: the announcement starts with
+ * the tone of `echo/chime.ts` (the protocol has no tone command, so it travels
+ * as PCM ahead of the sentence). And what rang stays visible for a while — the
+ * last `TIMER_HISTORY` rings are kept here, in memory like the timers
+ * themselves, for the kitchen panel to print (`echo/ui/vars.ts`).
  */
 import { randomUUID } from 'crypto';
 import { log } from '../../manager/services/activities';
@@ -48,6 +54,29 @@ interface Runtime {
 }
 
 const timers = new Map<string, Runtime>();
+
+/**
+ * How many finished timers the kitchen panel keeps visible. Five fills the
+ * timers page of the 10" panel next to the live rows without turning it into a
+ * log — the activity log is where the durable record lives.
+ */
+export const TIMER_HISTORY = 5;
+
+/** One timer that rang: what it was for, how long it was, when it went off. */
+export interface FinishedTimer {
+    label?: string;
+    durationMs: number;
+    /** Wall clock of the ring (`Date.now()`), printed as `- fini 12:34`. */
+    firedAt: number;
+}
+
+/** Most recent first, bounded by `TIMER_HISTORY`. In memory, like the timers. */
+const finished: FinishedTimer[] = [];
+
+/** The last rings, most recent first. A copy: callers never own the ring. */
+export function lastFinishedTimers(): FinishedTimer[] {
+    return [...finished];
+}
 
 /**
  * Accent/case insensitive comparison key: two spellings of one label are one
@@ -108,6 +137,13 @@ function fire(id: string): void {
         ? t('timer.firedLabel', { label })
         : t('timer.fired', { duration: formatDuration(durationMs) });
 
+    // Recorded before announcing: the kitchen panel must show the ring even when
+    // no echo is connected to hear it. Same lifetime as the timers (a restart
+    // forgets), and only a timer that actually rang belongs here — a cancelled
+    // one never happened as far as the cook is concerned.
+    finished.unshift({ label, durationMs, firedAt: Date.now() });
+    if (finished.length > TIMER_HISTORY) finished.length = TIMER_HISTORY;
+
     const message = label
         ? `Minuteur "${label}" a sonné`
         : `Minuteur de ${formatDuration(durationMs)} a sonné`;
@@ -115,7 +151,9 @@ function fire(id: string): void {
         context: { user, label, durationMs },
     }).catch(() => undefined);
 
-    void announce(text, { echoIp }).catch((e) =>
+    // `chime: true` is what makes it an alarm: the tone plays first, then the
+    // sentence (`echo/announce.ts`, `echo/chime.ts`).
+    void announce(text, { echoIp, chime: true }).catch((e) =>
         console.log('[timers] announcement failed:', e)
     );
 }
@@ -187,7 +225,8 @@ export function cancelAll(): number {
     return count;
 }
 
-/** Drop every timer and its handle (tests: the registry is module state). */
+/** Drop every timer and its handle, and the ring history (tests: module state). */
 export function resetTimersForTest(): void {
     cancelAll();
+    finished.length = 0;
 }
