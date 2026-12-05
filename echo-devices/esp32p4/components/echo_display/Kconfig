@@ -156,44 +156,46 @@ menu "echo_display"
 
     config ECHO_DISPLAY_TOUCH_CAL_X_MIN
         int "Raw X reported for the display's left edge (0 = use the announced range)"
-        default 245
+        default 12
         range 0 4096
         depends on ECHO_DISPLAY_TOUCH_ENABLED
         help
             The controller reports in the coordinate space the module vendor
-            configured, which does not have to match the panel it is glued to. On
-            this 10.1" module that space is offset and compressed inside the
-            display: the display's left edge reads 245 raw counts and its right
-            edge 789, instead of 0 and 799, and a bottom-left tap reads 1045 in Y
-            instead of 1279. Passed to LVGL unmapped, every touch lands tens to
-            hundreds of pixels away from the finger -- the symptom is a button
-            that looks right and never reacts, while an out-of-range tap gets
-            clamped onto a corner and presses a widget nobody touched.
+            configured, which does not have to match the panel it is glued to.
 
             The four CAL_* values are the raw readings for the display's top-left
-            (X_MIN, Y_MIN) and bottom-right (X_MAX, Y_MAX) corners. Re-measure
-            them for a different batch by tapping those two corners and reading
-            the 'contact ... raw=(x,y)' line: e.g. 'W raw (1017,1039) is outside
-            the calibrated space' means X_MAX is too small for that panel.
+            (X_MIN, Y_MIN) and bottom-right (X_MAX, Y_MAX) corners. Measured on
+            this 10.1" unit: x 12..776, y 16..1267 for the panel's 800x1280 --
+            about one percent inside every edge, which is simply where a finger
+            centre lands. The controller reads both coordinates little endian
+            with no track-id byte in front of the point; see gt_poll() in
+            echo_display_touch.cpp for the four-corner dump that proves it.
 
-            Set all four to 0 to ignore the calibration and scale by the range the
-            controller announces at boot, which the "touch map:" line reports.
+            Do not copy a calibration from another module: a controller loaded
+            with a different config reports other numbers, and a Y_MAX below the
+            real bottom edge pins every touch to the panel's corner.
+            Re-measure by tapping the two corners and reading the raw=(x,y) field
+            of the 'contact ...' line.
+
+            Set all four to 0 to scale by the range the controller announces at
+            boot, which the "touch map:" line reports. A calibration that does not
+            fit that range is ignored at boot with a warning.
 
     config ECHO_DISPLAY_TOUCH_CAL_X_MAX
         int "Raw X reported for the display's right edge (0 = use the announced range)"
-        default 789
+        default 776
         range 0 4096
         depends on ECHO_DISPLAY_TOUCH_ENABLED
 
     config ECHO_DISPLAY_TOUCH_CAL_Y_MIN
         int "Raw Y reported for the display's top edge (0 = use the announced range)"
-        default 14
+        default 16
         range 0 4096
         depends on ECHO_DISPLAY_TOUCH_ENABLED
 
     config ECHO_DISPLAY_TOUCH_CAL_Y_MAX
         int "Raw Y reported for the display's bottom edge (0 = use the announced range)"
-        default 1045
+        default 1267
         range 0 4096
         depends on ECHO_DISPLAY_TOUCH_ENABLED
 

@@ -34,7 +34,12 @@ static const char *TAG = "echo_touch";
 
 /* GT911 register map (same for GT9271). */
 #define GT_REG_STATUS       0x814E /* bit7 = buffer ready, bits0-3 = point count */
-#define GT_REG_POINT1       0x8150 /* first point: id, x_lo, x_hi, y_lo, y_hi, size */
+/* First point, as this module lays it out at 0x8150: x_lo, x_hi, y_lo, y_hi,
+ * size_lo, size_hi, reserved, reserved. There is *no* track-id byte in front of
+ * it and both pairs are little endian; the layout the GT911 datasheet documents
+ * (id, x_hi, x_lo, y_hi, y_lo) does not hold here, and reading it that way is
+ * what put every touch hundreds of pixels off the finger. See gt_poll(). */
+#define GT_REG_POINT1       0x8150
 #define GT_POINT_BYTES      8
 /* Identity and configuration, logged once at init: a touch that always reports
  * the same point is nearly always a controller without a loaded config, and
@@ -43,9 +48,12 @@ static const char *TAG = "echo_touch";
 #define GT_REG_CONFIG_VER   0x8040 /* 0 when no configuration has been loaded */
 #define GT_REG_X_OUT_MAX    0x8048 /* X output max, 2 bytes little endian */
 #define GT_REG_Y_OUT_MAX    0x804A /* Y output max, 2 bytes little endian */
-/* Status byte followed by point 1: the window some drivers read, kept to catch
- * a layout offset in the dump below. */
-#define GT_REG_WINDOW       0x814F
+/* Status byte followed by point 1, the window some drivers read, kept to catch
+ * a layout offset in the dump below. It starts at the status register itself:
+ * the dump's first byte is the status (0x81 on a contact), the second the
+ * reserved byte at 0x814F, and the point only begins at 0x8150. Starting one
+ * byte later is exactly the shift that hid the parse bug for so long. */
+#define GT_REG_WINDOW       0x814E
 #define GT_WINDOW_BYTES     10
 
 #define TOUCH_I2C_PORT      I2C_NUM_1
@@ -68,10 +76,25 @@ static uint8_t s_last_point[GT_POINT_BYTES];
 static uint8_t s_last_window[GT_WINDOW_BYTES];
 static bool    s_last_window_valid;
 
-/* Latest sample for the LVGL pointer indev. Written by the touch task only,
- * copied under a spinlock because LVGL reads it from a different task. */
+/*
+ * What the LVGL pointer indev reads: a queue of *edges*, not the latest sample.
+ * LVGL samples the pointer once per lv_timer_handler() call, from the same task
+ * that repaints the panel, and a full 800x1280 frame is converted pixel by
+ * pixel in software (see echo_display_dsi.cpp). A press that happens while a
+ * repaint is in flight is therefore never sampled - and with a single latched
+ * sample the following release overwrote it, so the tap vanished without
+ * leaving a trace above the driver. Here every press and every release waits
+ * until LVGL has actually read it. Written by the touch task, read by the UI
+ * task, so both sides take the spinlock.
+ */
+#define TOUCH_EDGE_QUEUE 8
+
 static portMUX_TYPE s_point_mux = portMUX_INITIALIZER_UNLOCKED;
-static echo_touch_point_t s_point;
+static echo_touch_point_t s_edge[TOUCH_EDGE_QUEUE]; /* pending transitions */
+static uint8_t s_edge_head;                        /* next one for LVGL */
+static uint8_t s_edge_tail;                        /* next free slot */
+static uint8_t s_edge_count;
+static echo_touch_point_t s_state;                 /* last state handed out */
 
 /* Contact tracking, used only to classify tap vs. swipe on release. */
 static struct {
@@ -162,6 +185,80 @@ static bool s_space_warned;
     (CONFIG_ECHO_DISPLAY_TOUCH_CAL_Y_MAX > CONFIG_ECHO_DISPLAY_TOUCH_CAL_Y_MIN)
 #define TOUCH_CAL_READY (TOUCH_CAL_X_READY && TOUCH_CAL_Y_READY)
 
+/* --------------------------------------------- where the scale comes from */
+
+/* Which raw -> pixel source the mapping uses, decided once at boot. */
+typedef enum {
+    TOUCH_MAP_CAL = 0,    /* the CAL_* config values */
+    TOUCH_MAP_ANNOUNCED,  /* the range the controller announces */
+    TOUCH_MAP_RAW,        /* nothing known: a raw count is a pixel */
+} touch_map_source_t;
+
+static touch_map_source_t s_map_source = TOUCH_MAP_RAW;
+
+/* Warned once each: a scale that does not fit says so instead of silently
+ * clamping, which is how "every tap lands on a corner, no button reacts" used
+ * to stay invisible in the log. */
+static bool s_clamp_warned;
+static bool s_announced_short_warned;
+
+/*
+ * Does one calibrated axis fit the range the controller announces? A box that
+ * sticks out of that range, or covers under three quarters of it, cannot be
+ * this panel's calibration: it was measured on another module, or while a
+ * mirror/swap option was set. Such a box does more than shift taps -- it clamps
+ * the ones past its edge onto a corner, and a corner is page background, so no
+ * widget ever receives a click.
+ */
+static bool cal_axis_fits(int cal_min, int cal_max, int announced)
+{
+    if (announced <= 0) {
+        return true; /* nothing to compare with: keep the values */
+    }
+    if (cal_max > announced) {
+        return false;
+    }
+    return (int64_t)(cal_max - cal_min) * 4 >= (int64_t)announced * 3;
+}
+
+static void decide_map_source(void)
+{
+    if (TOUCH_CAL_READY) {
+        /* With a swapped axis the CAL values would have to be compared against
+         * the other range, so there is nothing to check: keep trusting them. */
+        if (s_swap_xy ||
+            (cal_axis_fits(CONFIG_ECHO_DISPLAY_TOUCH_CAL_X_MIN,
+                           CONFIG_ECHO_DISPLAY_TOUCH_CAL_X_MAX, s_ctrl_x_max) &&
+             cal_axis_fits(CONFIG_ECHO_DISPLAY_TOUCH_CAL_Y_MIN,
+                           CONFIG_ECHO_DISPLAY_TOUCH_CAL_Y_MAX, s_ctrl_y_max))) {
+            s_map_source = TOUCH_MAP_CAL;
+            return;
+        }
+        ESP_LOGW(TAG,
+                 "ignoring the CAL_* calibration (x %d..%d y %d..%d): it does not fit the "
+                 "announced range x<=%u y<=%u and would clamp every tap onto a corner",
+                 (int)CONFIG_ECHO_DISPLAY_TOUCH_CAL_X_MIN,
+                 (int)CONFIG_ECHO_DISPLAY_TOUCH_CAL_X_MAX,
+                 (int)CONFIG_ECHO_DISPLAY_TOUCH_CAL_Y_MIN,
+                 (int)CONFIG_ECHO_DISPLAY_TOUCH_CAL_Y_MAX,
+                 (unsigned)s_ctrl_x_max, (unsigned)s_ctrl_y_max);
+    }
+    s_map_source =
+        (s_ctrl_x_max > 0 && s_ctrl_y_max > 0) ? TOUCH_MAP_ANNOUNCED : TOUCH_MAP_RAW;
+}
+
+static const char *map_source_text(void)
+{
+    switch (s_map_source) {
+    case TOUCH_MAP_CAL:
+        return "calibrated corners";
+    case TOUCH_MAP_ANNOUNCED:
+        return "announced range";
+    default:
+        return "raw counts as pixels";
+    }
+}
+
 /* A `bool default n` Kconfig symbol is *undefined* in sdkconfig.h when off, so
  * the mirror options can only be tested with #if, never as a C expression. */
 #if CONFIG_ECHO_DISPLAY_TOUCH_MIRROR_X && CONFIG_ECHO_DISPLAY_TOUCH_MIRROR_Y
@@ -241,11 +338,13 @@ static void gt_log_identity(void)
 
     /* One line that says how a raw point becomes a pixel: without it a mapping
      * problem is indistinguishable from a widget that does not react. */
+    decide_map_source();
+
     ESP_LOGI(TAG, "touch map: %s%s; %s; controller x<=%u y<=%u; display %dx%d",
              s_swap_xy ? "swap the axes" : "keep the axes", TOUCH_MIRROR_TEXT,
-             TOUCH_CAL_READY ? "calibrated corners" : "announced range",
+             map_source_text(),
              x_max, y_max, (int)ECHO_DISPLAY_MAIN_H_RES, (int)ECHO_DISPLAY_MAIN_V_RES);
-    if (TOUCH_CAL_READY) {
+    if (s_map_source == TOUCH_MAP_CAL) {
         ESP_LOGI(TAG,
                  "touch calibration: raw x %d..%d y %d..%d equals the display's corners",
                  (int)CONFIG_ECHO_DISPLAY_TOUCH_CAL_X_MIN,
@@ -316,16 +415,25 @@ static int gt_poll(int *x, int *y)
         if (gt_read(GT_REG_POINT1, pt, sizeof(pt)) == ESP_OK) {
             memcpy(s_last_point, pt, sizeof(pt));
             /*
-             * Point layout: track id, x_hi, x_lo, y_hi, y_lo, size_lo, size_hi,
-             * reserved. The pair is high byte first on this module: a bottom-left
-             * tap reads 00 F5 04 15 = (245, 1045) and a top-right one
-             * 03 15 00 0E = (789, 14), both verified against the four corners.
-             * Assembled little-endian the same bytes read 62720 / 5379, which no
-             * coordinate space has -- that made every touch clamp to the panel
-             * corner.
+             * Point layout: x_lo, x_hi, y_lo, y_hi, size_lo, size_hi, reserved,
+             * reserved. No track-id byte in front, and both pairs are little
+             * endian. Tapping the four corners of this panel made that plain:
+             *   top-left      11 00 10 00 0B  -> (0x0011, 0x0010) = ( 17,   16)
+             *   top-right     08 03 14 00 0F  -> (0x0308, 0x0014) = (776,   20)
+             *   bottom-left   0C 00 F3 04 14  -> (0x000C, 0x04F3) = ( 12, 1267)
+             *   bottom-right  FF 02 EC 04 20  -> (0x02FF, 0x04EC) = (767, 1260)
+             * a clean rectangle about one percent inside the panel, with contact
+             * sizes 11..32, which is a finger. Reading the pairs the way the
+             * datasheet describes instead (a track id at pt[0], high byte first)
+             * splices y's low byte onto x's high byte: the same bottom-right tap
+             * comes out (748, 1056), and a tap on the bottom edge 1039 instead of
+             * ~1260 -- 220 pixels up, on the page's data-grow spacer, where
+             * nothing reacts. Every raw coordinate logged before this fix, and
+             * the whole 245/789/14/1045 calibration derived from it, came from
+             * that shift.
              */
-            *x = (int)(((uint16_t)pt[1] << 8) | pt[2]);
-            *y = (int)(((uint16_t)pt[3] << 8) | pt[4]);
+            *x = (int)(((uint16_t)pt[1] << 8) | pt[0]);
+            *y = (int)(((uint16_t)pt[3] << 8) | pt[2]);
             touched = 1;
         }
     }
@@ -376,12 +484,32 @@ static void gt_log_contact(int raw_x, int raw_y, int x, int y)
      */
 }
 
-static void set_point(bool pressed, int x, int y)
+/*
+ * Publish one edge. A repeat of the same state (a moving finger, or a frame
+ * that reports the same contact again) only updates the coordinates in place,
+ * so a stationary hold can never fill the queue. When the queue is full the
+ * *oldest* edge is dropped: losing a stale transition costs at most one tap,
+ * while dropping the newest would leave LVGL stuck in a pressed state.
+ */
+static void push_edge(bool pressed, int x, int y)
 {
     taskENTER_CRITICAL(&s_point_mux);
-    s_point.pressed = pressed;
-    s_point.x = x;
-    s_point.y = y;
+    echo_touch_point_t *last =
+        &s_edge[(uint8_t)((s_edge_tail + TOUCH_EDGE_QUEUE - 1) % TOUCH_EDGE_QUEUE)];
+    if (s_edge_count > 0 && last->pressed == pressed) {
+        last->x = x;
+        last->y = y;
+    } else {
+        if (s_edge_count == TOUCH_EDGE_QUEUE) {
+            s_edge_head = (uint8_t)((s_edge_head + 1) % TOUCH_EDGE_QUEUE);
+            s_edge_count--;
+        }
+        s_edge[s_edge_tail].pressed = pressed;
+        s_edge[s_edge_tail].x = x;
+        s_edge[s_edge_tail].y = y;
+        s_edge_tail = (uint8_t)((s_edge_tail + 1) % TOUCH_EDGE_QUEUE);
+        s_edge_count++;
+    }
     taskEXIT_CRITICAL(&s_point_mux);
 }
 
@@ -400,16 +528,27 @@ static void set_point(bool pressed, int x, int y)
 static bool map_axis(int raw, int cal_min, int cal_max, int announced, int pixels,
                      int *out)
 {
-    int lo = cal_min;
-    int hi = cal_max;
+    /* Which of the two scales applies was decided at boot (decide_map_source):
+     * a stale calibration must not clamp a tap onto a corner. */
+    int lo = (s_map_source == TOUCH_MAP_CAL) ? cal_min : 0;
+    int hi = (s_map_source == TOUCH_MAP_CAL) ? cal_max : -1;
     if (hi <= lo) {
-        if (announced <= 0) {
-            /* Nothing to map with: pass the value through, and treat anything
-             * outside the display as a contact that was not meant for it. */
+        if (s_map_source != TOUCH_MAP_ANNOUNCED || announced <= 0 || raw > announced - 1) {
+            /* No scale at all, or a raw value the controller says it cannot
+             * produce, which means the announced range does not describe this
+             * module either. The raw value is then the safest pixel: it sits
+             * within a few counts of the finger, while a scale built from the
+             * wrong range puts the tap hundreds of pixels away. */
+            if (!s_announced_short_warned && announced > 0 && raw > announced - 1) {
+                s_announced_short_warned = true;
+                ESP_LOGW(TAG,
+                         "raw %d is past the announced range (last value %d): using raw counts "
+                         "as pixels; the controller's configuration does not match this panel",
+                         raw, announced - 1);
+            }
             *out = raw;
             return raw >= 0 && raw < pixels;
         }
-        lo = 0;
         hi = announced - 1;
     }
 
@@ -420,6 +559,13 @@ static bool map_axis(int raw, int cal_min, int cal_max, int announced, int pixel
     }
 
     int64_t value = ((int64_t)(raw - lo) * (pixels - 1) + span / 2) / span;
+    if ((value < 0 || value > pixels - 1) && !s_clamp_warned) {
+        s_clamp_warned = true;
+        ESP_LOGW(TAG,
+                 "raw %d is outside the mapped span %d..%d and was clamped: a tap that lands "
+                 "on a corner instead of the finger means the scale does not fit this panel",
+                 raw, lo, hi);
+    }
     if (value < 0) {
         value = 0;
     } else if (value > pixels - 1) {
@@ -493,7 +639,7 @@ static void touch_task(void *arg)
             }
             if (s_track.active) {
                 s_track.active = false;
-                set_point(false, s_track.last_x, s_track.last_y);
+                push_edge(false, s_track.last_x, s_track.last_y);
             }
         } else if (contact) {
             if (!s_track.active) {
@@ -507,12 +653,12 @@ static void touch_task(void *arg)
             }
             s_track.last_x = mx;
             s_track.last_y = my;
-            set_point(true, mx, my);
+            push_edge(true, mx, my);
         } else if (poll == 0 && s_track.active) {
             /* Finger lifted: classify against the last coordinates seen. */
             s_track.active = false;
             finish_touch();
-            set_point(false, s_track.last_x, s_track.last_y);
+            push_edge(false, s_track.last_x, s_track.last_y);
         }
         vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
     }
@@ -537,6 +683,15 @@ esp_err_t echo_display_touch_init(void)
     /* Clear any stale frame left by a warm reset. */
     gt_write_u8(GT_REG_STATUS, 0x00);
 
+    /* Start from a clean, known-released state: no stale edges, and LVGL must
+     * never believe a finger is down because of a previous boot. */
+    s_edge_head = 0;
+    s_edge_tail = 0;
+    s_edge_count = 0;
+    s_state.pressed = false;
+    s_state.x = 0;
+    s_state.y = 0;
+
     if (xTaskCreate(touch_task, "echo_touch", TOUCH_TASK_STACK, NULL,
                     TOUCH_TASK_PRIO, &s_task) != pdPASS) {
         ESP_LOGE(TAG, "touch task creation failed");
@@ -558,7 +713,15 @@ bool echo_display_touch_read(echo_touch_point_t *point)
         return false;
     }
     taskENTER_CRITICAL(&s_point_mux);
-    *point = s_point;
+    if (s_edge_count > 0) {
+        /* Hand out exactly one transition per call, so a press and its release
+         * queued while the UI task was repainting are delivered on consecutive
+         * reads instead of collapsing into "already released". */
+        s_state = s_edge[s_edge_head];
+        s_edge_head = (uint8_t)((s_edge_head + 1) % TOUCH_EDGE_QUEUE);
+        s_edge_count--;
+    }
+    *point = s_state;
     taskEXIT_CRITICAL(&s_point_mux);
     return true;
 }

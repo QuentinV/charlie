@@ -46,4 +46,39 @@ menu "Echo screen bundles"
             previous revision so a failed update never leaves the device
             without a UI.
 
+    config ECHO_SCREEN_HEADER_ENABLED
+        bool "Sticky header on the 10.1-inch panel"
+        default y
+        depends on ECHO_SCREEN_ENABLED
+        help
+            Adds a band at the top of the 10.1-inch panel with the clock on the
+            left, the last answer Charlie pushed in the middle and what the voice
+            loop is doing on the right (offline / idle / listening / thinking /
+            answering). It is built on the display's top layer, so it stays put
+            while pages are swapped, and it hides itself whenever a screen that
+            is not a bundle page is shown (the waiting/status screens, OTA, the
+            power overlay, the 3.5-inch panel). Its height is reserved on every
+            page, so no widget can end up underneath it.
+
+    config ECHO_SCREEN_HEADER_HEIGHT
+        int "Header height (px)"
+        range 32 96
+        default 56
+        depends on ECHO_SCREEN_HEADER_ENABLED
+        help
+            Height of the band. The clock is drawn at 28 px and the state at
+            16 px, so 56 leaves a few pixels of air above and below; the page
+            underneath starts below this band.
+
+    config ECHO_SCREEN_HEADER_ANSWER_MS
+        int "How long an answer stays in the header (ms)"
+        range 1000 60000
+        default 8000
+        depends on ECHO_SCREEN_HEADER_ENABLED
+        help
+            Charlie pushes a short text with every answer (the UTF-8 feedback
+            field the server also speaks). It is shown in the header, clipped to
+            one line, for this long and then cleared: the band is a glance
+            surface, not a transcript.
+
 endmenu

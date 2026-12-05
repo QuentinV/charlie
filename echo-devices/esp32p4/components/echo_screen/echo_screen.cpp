@@ -141,6 +141,9 @@ static void service_hook(void *ctx)
     install_pending();
     es_actions_service();
     es_vars_tick();
+    /* After the variables: the header reads core.charlie.* through the store, and
+     * after install_pending(): a fresh bundle page is already up. */
+    es_header_tick();
 }
 
 /* --------------------------------------------------------------- gestures */
@@ -148,6 +151,13 @@ static void service_hook(void *ctx)
 /*
  * Runs on the event loop task, so it never touches LVGL: a page-level gesture
  * binding is queued as-is, and the built-in defaults become a queued page step.
+ *
+ * Only a horizontal swipe steps the page stack. The PAJ7620U2 also reports
+ * forward/backward (a hand pushed at, or pulled away from, the panel), and those
+ * used to step too - but every reach for the screen trips one of them, so an
+ * intended tap on a button routinely arrived as a page change instead. They are
+ * still recognised and logged, they just no longer navigate. Up/down swipes and
+ * circles were already no-ops here.
  */
 static void handle_gesture(echo_screen_t panel, echo_gesture_kind_t kind)
 {
@@ -164,16 +174,18 @@ static void handle_gesture(echo_screen_t panel, echo_gesture_kind_t kind)
         return;
     }
 
+    /* Swipe left/right is the whole page-stepping vocabulary - by touch or in
+     * the air. Everything else stops here (see the note above the function). */
     switch (kind) {
     case ECHO_GESTURE_SWIPE_LEFT:
-    case ECHO_GESTURE_FORWARD:
         es_actions_post_step(panel, 1);
         break;
     case ECHO_GESTURE_SWIPE_RIGHT:
-    case ECHO_GESTURE_BACKWARD:
         es_actions_post_step(panel, -1);
         break;
     default:
+        ESP_LOGD(TAG, "gesture %d ignored: only swipe left/right steps pages",
+                 (int)kind);
         break;
     }
 }
@@ -253,7 +265,14 @@ esp_err_t echo_screen_init(void)
 
     es_vars_register_builtins();
 
-    esp_err_t err = echo_ui_set_service_hook(service_hook, NULL);
+    /* The header lives outside the tree and owns its own variables, so it is up
+     * before the first page build reads the reserved band height. */
+    esp_err_t err = es_header_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "header init failed: %s", esp_err_to_name(err));
+    }
+
+    err = echo_ui_set_service_hook(service_hook, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "service hook refused: %s", esp_err_to_name(err));
         return err;

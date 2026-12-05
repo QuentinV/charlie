@@ -15,7 +15,11 @@ idf_component_register(
          "echo_screen_bind.cpp"
          "echo_screen_render.cpp"
          "echo_screen_actions.cpp"
+         "echo_screen_header.cpp"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
     REQUIRES lvgl echo_ui echo_core echo_display echo_ha echo_power json esp_http_client
+    # echo_voice is private: only the header reads the conversation state, and
+    # nothing outside this component is allowed to reach into the voice loop.
+    PRIV_REQUIRES echo_voice
 )

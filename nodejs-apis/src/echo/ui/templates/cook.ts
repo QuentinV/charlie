@@ -342,16 +342,20 @@ function timersPage(): string {
  * outside "the button does not react" and "the touch never reached the tree" look
  * identical — which is how a mis-mapped touch controller stayed invisible for
  * weeks (see the calibration in `echo_display_touch.cpp`). These targets are a
- * full 800x250, so a miss is a physical impossibility, and each carries an id:
+ * full 800x230, so a miss is a physical impossibility, and each carries an id:
  * the device logs `tap on widget "probe-br"`, which says exactly which part of
  * the panel was reachable. Published only when ECHO_UI_PROBE=1, as the main
  * panel's default page, so reaching it needs no tap either.
+ *
+ * 230 and not 250: the 10.1" panel is 1280 px tall and the sticky header
+ * (`CONFIG_ECHO_SCREEN_HEADER_HEIGHT`, 56 px) is reserved on every page, so five
+ * rows of 250 px no longer fit underneath it.
  */
 function probePage(): string {
     const target = (id: string, label: string): string =>
         button(
             label,
-            `id="${id}" data-w="100%" data-h="250" data-size="24" data-pad="18" data-bg="theme.surface"`,
+            `id="${id}" data-w="100%" data-h="230" data-size="24" data-pad="18" data-bg="theme.surface"`,
             'reload'
         );
     return page(
@@ -368,7 +372,15 @@ function probePage(): string {
     );
 }
 
-/** Home: the clock, what is cooking, the live timers, and the way in. */
+/**
+ * Home: what is cooking, the live timers, and the way in.
+ *
+ * No clock and no "Echo-Cook" title: the 10.1" panel has a sticky header on its
+ * top layer (`echo_screen_header.cpp`) with the clock, Charlie's state and the
+ * last answer, and it sits above every page. A second clock here would drift
+ * apart from the band the first time one of them missed a tick, and the title is
+ * what the band's right-hand corner already says.
+ */
 function homePage(hasRecap: boolean): string {
     const resume = hasRecap
         ? button(
@@ -382,11 +394,6 @@ function homePage(hasRecap: boolean): string {
         'main',
         'Cuisine',
         [
-            '<div data-w="100%" data-flex="row" data-gap="16" data-valign="middle">',
-            '<h1>{{core.time.hhmm}}</h1>',
-            '<span data-grow="1" data-align="right" data-size="20" data-color="theme.muted">Echo-Cook</span>',
-            '</div>',
-            rule(),
             '<span data-size="20" data-color="theme.muted">Recette en cours</span>',
             '<h2 data-w="100%">{{external.cook.title}}</h2>',
             '<span data-size="16" data-color="theme.muted">{{external.cook.progress}}</span>',

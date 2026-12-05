@@ -83,6 +83,10 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_STATUS_ENABLED` | Boot status screen (`echo_status`) | `y` | `echo_status_init()` no-ops; no status page (the panels keep the waiting message / Charlie UI) |
 | `CONFIG_ECHO_DEBUG_ENABLED` | On-screen debug overlay (`echo_debug`) | `n` (Kconfig) / `y` (project) | `echo_debug_init()` no-ops; no gesture readout, and the `echo_gesture` tag stays at its normal level |
 | `CONFIG_ECHO_WIFI_NTP_ENABLED` | SNTP once an IP is obtained (inside `echo_wifi`) | `y` | the clock stays at 1970, so the status "Time" row and `core.time.*` show "not synced" |
+| `CONFIG_ECHO_SCREEN_HEADER_ENABLED` | Sticky header on the 10.1" panel: clock, Charlie's state, last answer (`echo_screen_header.cpp`) | `y` | no band; pages start at the top of the panel again, and `core.charlie.*` is not registered |
+| `CONFIG_ECHO_SCREEN_HEADER_HEIGHT` | Height of that band | `56` | — (reserved on every page as top padding) |
+| `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` | How long a server answer stays in the band | `8000` | `1000` = a glance only: the text clears about as fast as it appeared |
+| `CONFIG_ECHO_VOICE_PROCESSING_MAX_MS` | How long the band reports "waiting for the reply" after an utterance is sent | `20000` | `1000`/`120000` = the two ends: give up early, or keep the state for two minutes. Display only — a late reply is still played |
 
 > `echo_core` (event bus, NVS, SPIFFS) and `echo_ui` (LVGL) are always compiled.
 > `echo_ui` starts as long as **at least one** panel is up and only creates an

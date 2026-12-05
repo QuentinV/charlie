@@ -48,6 +48,12 @@ static const char *TAG = "echo_ui";
 #define UI_TASK_PRIO       3
 #define UI_MIN_PERIOD_MS   10
 #define UI_MAX_PERIOD_MS   40
+/* Pixels of drift before a tap becomes a drag. The LVGL default is 25 px, and on
+ * this panel one raw touch count is ~1.24 px, so ~17 counts of finger scatter
+ * turned a tap into a scroll - and a scroll sends no LV_EVENT_CLICKED. */
+#define UI_INDEV_SCROLL_LIMIT 45
+/* A tap shorter than a read gap cannot be seen by LVGL at all. */
+#define UI_INDEV_GAP_WARN_MS  100
 #define UI_LOCK_TIMEOUT_MS 1000
 /* echo_ui_set_service_hook() retries this many times: whoever installs a hook
  * does it right after echo_ui_init(), while the UI task is still painting the
@@ -175,16 +181,42 @@ static void ui_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_m
     lv_display_flush_ready(disp);
 }
 
+static uint32_t s_indev_last_us;
+static bool     s_indev_last_pressed;
+
+/*
+ * LVGL samples the pointer once per lv_timer_handler() call, on the same task
+ * that repaints the panel, so a repaint longer than a tap erases the tap. Until
+ * now nothing said so; one line when the gap grows is the difference between
+ * "the button is broken" and "the UI task was busy painting".
+ */
 static void ui_indev_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
+    const uint32_t now_us = (uint32_t)esp_timer_get_time();
+    if (s_indev_last_us != 0) {
+        const uint32_t gap_ms = (now_us - s_indev_last_us) / 1000u;
+        if (gap_ms > UI_INDEV_GAP_WARN_MS) {
+            ESP_LOGW(TAG, "indev read gap %u ms: a tap shorter than that cannot be seen",
+                     (unsigned)gap_ms);
+        }
+    }
+    s_indev_last_us = now_us;
+
     echo_touch_point_t point;
+    bool pressed = false;
     if (echo_display_touch_read(&point)) {
         data->point.x = (int32_t)point.x;
         data->point.y = (int32_t)point.y;
-        data->state = point.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        pressed = point.pressed;
+        data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
+    }
+    if (pressed != s_indev_last_pressed) {
+        ESP_LOGI(TAG, "touch %s at (%d,%d)", pressed ? "press" : "release",
+                 (int)data->point.x, (int)data->point.y);
+        s_indev_last_pressed = pressed;
     }
 }
 
@@ -407,6 +439,7 @@ esp_err_t echo_ui_init(void)
             lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
             lv_indev_set_read_cb(indev, ui_indev_read_cb);
             lv_indev_set_display(indev, s_main_disp);
+            lv_indev_set_scroll_limit(indev, (uint8_t)UI_INDEV_SCROLL_LIMIT);
             touch = true;
         }
     }

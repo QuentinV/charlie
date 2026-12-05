@@ -68,6 +68,24 @@ describe('echo-cook template', () => {
         expect(validateBundle(bundle).ok).toBe(true);
     });
 
+    it('leaves the clock and the title to the sticky header', () => {
+        // The 10.1" header (echo_screen_header.cpp) draws the clock, Charlie's
+        // state and the last answer on the display's top layer, above every page.
+        // A second clock on the page would drift apart from the band the moment
+        // one of them missed a tick, so the page owns neither it nor the title.
+        const bundle = renderCookBundle({ recipes: [RECIPE] });
+        const home = JSON.stringify(pageOf(bundle, COOK_PAGES.home));
+        expect(home).not.toContain('core.time.hhmm');
+        expect(home).not.toContain('Echo-Cook');
+        // What the page is for is still there: what is cooking, the timers, a
+        // separator, and the two ways in.
+        expect(home).toContain('Recette en cours');
+        expect(home).toContain('{{external.cook.title}}');
+        expect(home).toContain('{{external.timers.summary}}');
+        expect(home).toContain('"type":"divider"');
+        expect(validateBundle(bundle).ok).toBe(true);
+    });
+
     it('puts a big clock and the date on the idle aux panel', () => {
         const bundle = renderCookBundle({ recipes: [RECIPE] });
         const aux = pageOf(bundle, COOK_PAGES.auxIdle);
@@ -325,9 +343,10 @@ describe('echo-cook template', () => {
             'probe-br',
         ]);
         for (const target of targets) {
-            // A miss has to be a physical impossibility: full width, 250 px tall.
+            // A miss has to be a physical impossibility: full width, 230 px tall
+            // (five of them have to fit under the sticky header's 56 px band).
             expect(target.style.w).toBe('100%');
-            expect(target.style.h).toBe(250);
+            expect(target.style.h).toBe(230);
             expect(target.on.tap.length).toBeGreaterThan(0);
         }
     });

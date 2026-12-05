@@ -36,6 +36,26 @@
 #define ES_VAR_VALUE_MAX 96
 #endif
 
+/**
+ * @brief Characters of a server answer the sticky header keeps.
+ *
+ * The 10.1" header draws it at 20 px between the clock and the state, so a
+ * budget well under the panel width: `Un instant...`/`14:32` leave about 600 px,
+ * which is ~55 characters. The remainder of a long answer is cut with "...".
+ */
+#ifndef ES_HEADER_TEXT_MAX
+#define ES_HEADER_TEXT_MAX 56
+#endif
+
+/** Variable the header reports the Charlie/voice state on (`core.charlie.status`). */
+#define ES_HEADER_VAR_STATUS "core.charlie.status"
+
+/** Variable the header reports the last server answer on (`core.charlie.answer`). */
+#define ES_HEADER_VAR_ANSWER "core.charlie.answer"
+
+/** Variable the header clock reads (`core.time.hhmm`, echo_screen_vars.cpp). */
+#define ES_HEADER_VAR_CLOCK "core.time.hhmm"
+
 /* ------------------------------------------------------------------ colours */
 
 /** A resolved paint: RGB plus alpha, or "no colour" when the key was absent. */
@@ -249,6 +269,35 @@ void es_render_refresh_var(const char *path);
  *             when a page becomes the visible one).
  */
 void es_render_refresh_page(es_page_t *page, uint8_t slot, const char *path);
+
+/* ------------------------------------------------------------ sticky header */
+
+/**
+ * @brief Register the header's variables and its server-text subscription.
+ *
+ * Adds two `core.charlie.*` providers to the variable store, so a bundle may
+ * bind them on any page (`{{core.charlie.status}}` reads the same word the
+ * header shows). When CONFIG_ECHO_SCREEN_HEADER_ENABLED is off this is a no-op
+ * and the header never appears.
+ */
+esp_err_t es_header_init(void);
+
+/**
+ * @brief Top band reserved on the 10.1" panel, px. 0 when the header is off.
+ *
+ * es_render_page() adds it to the page's top padding so a page's first row can
+ * never end up underneath the band.
+ */
+int32_t es_header_reserve_px(void);
+
+/**
+ * @brief Bring the header up to date. Called from the service hook on the UI task.
+ *
+ * Builds the band the first time a bundle page is visible, hides it whenever the
+ * 10.1" panel is showing something else, and rewrites the three labels only when
+ * the text they show has changed (a label write invalidates the area).
+ */
+void es_header_tick(void);
 
 /* --------------------------------------------------------------- binding */
 

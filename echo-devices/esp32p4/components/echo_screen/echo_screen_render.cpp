@@ -32,6 +32,11 @@ LV_FONT_DECLARE(echo_font_56);
  */
 #define ES_PAGE_PAD_PX 5
 
+/* Tap reach: a bound widget's click box grows by this much on every side, so a
+ * tap that lands in the page padding or a few pixels off the edge still lands on
+ * the widget (the finger scatters ~1.24 px per raw touch count on this panel). */
+#define ES_EXT_CLICK_PX 8
+
 /* --------------------------------------------------------------- helpers */
 
 static const lv_font_t *font_for(uint8_t size)
@@ -223,9 +228,11 @@ static void widget_event_cb(lv_event_t *e)
          * "tap": LVGL sends LV_EVENT_RELEASED whatever happens, while
          * LV_EVENT_CLICKED is only sent when no scroll object took the press
          * (lv_indev.c). That is the difference between a touch that never
-         * arrived and a tap swallowed by a scroll sink.
+         * arrived and a tap swallowed by a scroll sink. LOGI, not LOGD: at the
+         * default log level a swallowed tap used to leave no line at all, which
+         * made exactly this distinction impossible to make on the device.
          */
-        ESP_LOGD(TAG, "%s on widget \"%s\"", code == LV_EVENT_PRESSED ? "press" : "release", id);
+        ESP_LOGI(TAG, "%s on widget \"%s\"", code == LV_EVENT_PRESSED ? "press" : "release", id);
         return;
     }
 
@@ -242,6 +249,24 @@ static void widget_event_cb(lv_event_t *e)
                  (unsigned)action_count(ctx->node->on[ev].first));
         es_actions_post(ctx->node->on[ev].first, ctx->panel, NULL);
     }
+}
+
+/**
+ * Runs on the page screen itself, i.e. only when a tap hit no widget at all.
+ * Without it such a tap leaves no line anywhere in the log, which is how "the
+ * button does not react" and "the touch never arrived" stayed impossible to
+ * tell apart on the device.
+ */
+static void page_event_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_point_t p = { 0, 0 };
+    lv_indev_t *indev = lv_indev_active();
+    if (indev != NULL) {
+        lv_indev_get_point(indev, &p);
+    }
+    ESP_LOGW(TAG, "tap on page background at (%d,%d): no widget under the finger",
+             (int)p.x, (int)p.y);
 }
 
 static void render_children(lv_obj_t *parent, es_node_t *first, es_bundle_t *b,
@@ -407,6 +432,37 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
         lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
     }
 
+    /*
+     * lv_obj_constructor() sets obj->clickable = 1 as well, so every plain
+     * container answers the taps that land on it with nothing at all: the indev
+     * search finds it, no callback is attached, the event ends there, and the
+     * page never hears about it. That is how the minuteur page's ~700 px
+     * data-grow spacer ate a tap on the Retour button: the touch was 220 px off,
+     * the spacer was under the finger, and the log stayed empty.
+     *
+     * Only widgets that are interactive by type (button, toggle) or by binding
+     * (tap/long press, re-added just below) may be click sinks; the pure layout
+     * furniture - rows, columns, labels, images, rules, bars - must let the
+     * press through to the screen, where page_event_cb() logs it. Scroll and
+     * list surfaces keep the flag: they are the scroll sinks, and lv_indev
+     * only reaches them through an object its hit test accepts
+     * (lv_obj_pos.c: lv_obj_hit_test() returns false for a non-clickable one).
+     */
+    switch (node->type) {
+    case ES_NODE_ROW:
+    case ES_NODE_COL:
+    case ES_NODE_TEXT:
+    case ES_NODE_IMAGE:
+    case ES_NODE_DIVIDER:
+    case ES_NODE_BAR:
+        if (node->on[ES_EV_TAP].first == NULL && node->on[ES_EV_LONG_PRESS].first == NULL) {
+            lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+        }
+        break;
+    default:
+        break;
+    }
+
     /* Attach the event bridge when the node binds tap or long press. */
     if (node->on[ES_EV_TAP].first != NULL || node->on[ES_EV_LONG_PRESS].first != NULL) {
         es_widget_ctx_t *ctx = (es_widget_ctx_t *)calloc(1, sizeof(*ctx));
@@ -414,6 +470,13 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
             ctx->panel = panel;
             ctx->node = node;
             lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+            /* Keep the press on this widget if the finger slides: without it
+             * LVGL re-searches under the moving point, sends LV_EVENT_PRESS_LOST
+             * to this widget, and the release then clicks nothing. */
+            lv_obj_add_flag(obj, LV_OBJ_FLAG_PRESS_LOCK);
+            /* A tap a few pixels off the box - page padding, finger scatter -
+             * must still reach the widget. */
+            lv_obj_set_ext_click_area(obj, ES_EXT_CLICK_PX);
             lv_obj_add_event_cb(obj, widget_event_cb, LV_EVENT_CLICKED, ctx);
             lv_obj_add_event_cb(obj, widget_event_cb, LV_EVENT_LONG_PRESSED, ctx);
             /* A press is logged so a tap that never arrives leaves a trace. */
@@ -469,6 +532,19 @@ esp_err_t es_render_page(es_page_t *page, lv_display_t *disp)
     apply_flex(scr, &page->root->style);
 
     /*
+     * The screen is scrollable by default and is the outermost scroll sink: a
+     * press on it that drifts past the scroll limit becomes a drag, and LVGL
+     * then sends LV_EVENT_CLICKED to nobody (lv_indev.c: "if(scroll_obj ==
+     * NULL)"). render_node() already does this for every child node; a page
+     * whose root does not ask to scroll is a fixed surface too.
+     */
+    if (page->root->type != ES_NODE_LIST && page->root->type != ES_NODE_SCROLL) {
+        lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    /* Last resort for the log: a tap that hit no widget at all still says so. */
+    lv_obj_add_event_cb(scr, page_event_cb, LV_EVENT_CLICKED, NULL);
+
+    /*
      * A page root usually declares no size, and apply_style() now turns "no
      * size" into LV_SIZE_CONTENT for the widgets it builds. A screen is sized by
      * its display instead.
@@ -490,6 +566,16 @@ esp_err_t es_render_page(es_page_t *page, lv_display_t *disp)
     if (page->root->style.pad == 0 && page->root->style.pad_x == 0 &&
         page->root->style.pad_y == 0) {
         lv_obj_set_style_pad_all(scr, ES_PAGE_PAD_PX, 0);
+    }
+
+    /*
+     * The 10.1" header (echo_screen_header.cpp) is drawn on the display's top
+     * layer, not in this tree, so it would cover the first row of every page.
+     * Push the page down by the band's height; the 3.5" panel has no header.
+     */
+    const int32_t header_px = slot ? 0 : es_header_reserve_px();
+    if (header_px > 0) {
+        lv_obj_set_style_pad_top(scr, lv_obj_get_style_pad_top(scr, LV_PART_MAIN) + header_px, 0);
     }
 
     if (!page->root->style.bg.set) {

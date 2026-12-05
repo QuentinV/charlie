@@ -33,6 +33,32 @@ esp_err_t echo_voice_init(void);
 /** @brief True once the loop is wired up. */
 bool echo_voice_ready(void);
 
+/**
+ * @brief What the conversation loop is doing right now.
+ *
+ * Mirrors the ESP32HomeAssistant state machine this file implements; the screen
+ * header reads it to say what Charlie is up to ("Inactif", "A l'ecoute", ...).
+ * Values are appended, never renumbered: the states are reported in logs and on
+ * the panel.
+ */
+typedef enum {
+    ECHO_VOICE_STATE_IDLE = 0,  /*!< Waiting for the wake word.                  */
+    ECHO_VOICE_STATE_LISTENING, /*!< Recording an utterance (wake or follow-up). */
+    ECHO_VOICE_STATE_PROCESSING,/*!< Utterance sent, no reply yet.               */
+    ECHO_VOICE_STATE_SPEAKING,  /*!< The reply is streaming / playing.           */
+    ECHO_VOICE_STATE_FOLLOWUP,  /*!< Reply done, listening for the next question. */
+} echo_voice_state_t;
+
+/**
+ * @brief Snapshot of the state above. Safe from any task; never blocks.
+ *
+ * Polled rather than pushed: the display already wakes on its own tick for the
+ * clock, so one call there is cheaper than an event per transition. Returns
+ * ECHO_VOICE_STATE_IDLE when the loop is not wired up (voice disabled, or a
+ * Kconfig without the wake word).
+ */
+echo_voice_state_t echo_voice_state(void);
+
 #ifdef __cplusplus
 }
 #endif

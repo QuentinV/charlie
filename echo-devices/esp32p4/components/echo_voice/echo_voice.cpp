@@ -37,6 +37,7 @@ static const char *TAG = "echo_voice";
 #define TTS_RATE_HZ      CONFIG_ECHO_VOICE_TTS_RATE_HZ
 #define FOLLOWUP_TIMEOUT_MS CONFIG_ECHO_VOICE_FOLLOWUP_TIMEOUT_MS
 #define TTS_WARMUP_MS    CONFIG_ECHO_VOICE_TTS_WARMUP_MS
+#define PROCESSING_MAX_MS CONFIG_ECHO_VOICE_PROCESSING_MAX_MS
 
 /* Milliseconds of audio in one capture frame (16 kHz mono). */
 #define FRAME_MS(samples) \
@@ -50,8 +51,11 @@ static struct {
     volatile uint32_t noise_floor;       /* ambient RMS, tracked when not recording */
 
     /* TTS / conversation state (all touched on the event-loop task except
-     * followup_* which the capture task also reads). */
+     * followup_* and processing, which the capture task also touches: it opens
+     * the follow-up window's recording and expires a reply that never came). */
     bool              tts_active;        /* reply streaming / playing           */
+    volatile bool     processing;        /* utterance sent, no reply yet        */
+    volatile int64_t  processing_deadline_us; /* when "processing" gives up     */
     volatile bool     followup_waiting;  /* conversation: wait for the user      */
     int64_t           followup_deadline_us;
     bool              warmup;            /* post-reply detection warm-up        */
@@ -138,6 +142,16 @@ static void voice_monitor(const int16_t *pcm, size_t samples, bool preroll, void
     (void)preroll;
     const uint32_t rms = vad_frame_rms(pcm, samples);
 
+    /* A reply that never arrived must not leave the panel saying "Un instant..."
+     * for ever: the server can stay silent (a dropped WebSocket frame, a tool
+     * that hangs). Nothing else in the loop depends on this flag, so the display
+     * is the only thing that changes when it expires. */
+    if (s_voice.processing && esp_timer_get_time() >= s_voice.processing_deadline_us) {
+        s_voice.processing = false;
+        s_voice.processing_deadline_us = 0;
+        ESP_LOGW(TAG, "no reply after %d ms, back to idle", PROCESSING_MAX_MS);
+    }
+
     /* Track the ambient level whenever we are not recording, so the silence
      * decision below has a reference for the current room. */
     vad_track_floor(rms);
@@ -211,6 +225,7 @@ static void voice_begin_listen(bool with_preroll)
 
     s_voice.silence_ms = 0;
     s_voice.listen_deadline_us = esp_timer_get_time() + (int64_t)UTTERANCE_MAX_MS * 1000;
+    s_voice.processing = false;
     s_voice.listening = true;
     voice_apply_suppression();
     err = echo_audio_capture_start(voice_sink, NULL, UTTERANCE_MAX_MS, with_preroll);
@@ -235,6 +250,12 @@ static void voice_end_listen(void)
     esp_err_t err = echo_ha_send_utterance_end();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "could not close the utterance: %s", esp_err_to_name(err));
+    } else {
+        /* The turn is with the server now: the panel says "Un instant..." until
+         * the reply starts playing (voice_on_play_audio) or the deadline in
+         * voice_monitor() expires. */
+        s_voice.processing = true;
+        s_voice.processing_deadline_us = esp_timer_get_time() + (int64_t)PROCESSING_MAX_MS * 1000;
     }
     voice_apply_suppression();
     ESP_LOGI(TAG, "utterance sent");
@@ -273,6 +294,7 @@ static void voice_on_play_audio(bool follow_up, void *ctx)
     /* A reply is about to stream: mute the detector (no AEC in this path yet),
      * drop any half-open turn and cancel a pending warm-up / follow-up. */
     s_voice.tts_active = true;
+    s_voice.processing = false;
     s_voice.followup_waiting = false;
     s_voice.followup_deadline_us = 0;
     if (s_voice.warmup_timer != NULL) {
@@ -305,6 +327,10 @@ static void voice_on_tts_end(void *arg, esp_event_base_t base, int32_t id, void 
 
     (void)echo_audio_play_end();
     s_voice.tts_active = false;
+    /* The reply is over whether or not anything was streamed (a server answer
+     * with no TTS audio ends here directly). */
+    s_voice.processing = false;
+    s_voice.processing_deadline_us = 0;
 
     if (tts != NULL && tts->follow_up) {
         /* Conversation mode: keep the mic muted and wait for the user to speak
@@ -339,6 +365,8 @@ static void voice_on_ha_status(void *arg, esp_event_base_t base, int32_t id, voi
         s_voice.followup_waiting = false;
         s_voice.followup_deadline_us = 0;
         s_voice.tts_active = false;
+        s_voice.processing = false;
+        s_voice.processing_deadline_us = 0;
         s_voice.warmup = false;
         if (s_voice.warmup_timer != NULL) {
             esp_timer_stop(s_voice.warmup_timer);
@@ -411,9 +439,39 @@ bool echo_voice_ready(void)
     return s_voice.ready;
 }
 
+/*
+ * Priority order, not a state variable of its own: the flags below are already
+ * the truth the rest of the loop acts on (suppression, capture routing), so a
+ * second "current state" field would be one more thing to keep in sync. Speaking
+ * comes before processing because a reply that starts streaming while the
+ * utterance-end is still in flight is what the room is hearing.
+ */
+echo_voice_state_t echo_voice_state(void)
+{
+    if (!s_voice.ready) {
+        return ECHO_VOICE_STATE_IDLE;
+    }
+    if (s_voice.listening) {
+        return ECHO_VOICE_STATE_LISTENING;
+    }
+    if (s_voice.tts_active) {
+        return ECHO_VOICE_STATE_SPEAKING;
+    }
+    /* The deadline is checked here too: the capture task is the writer, and it
+     * can be a frame behind when the microphone is paused by the power policy. */
+    if (s_voice.processing && esp_timer_get_time() < s_voice.processing_deadline_us) {
+        return ECHO_VOICE_STATE_PROCESSING;
+    }
+    if (s_voice.followup_waiting) {
+        return ECHO_VOICE_STATE_FOLLOWUP;
+    }
+    return ECHO_VOICE_STATE_IDLE;
+}
+
 #else /* !CONFIG_ECHO_VOICE_ENABLED */
 
 esp_err_t echo_voice_init(void) { return ESP_ERR_INVALID_STATE; }
 bool      echo_voice_ready(void) { return false; }
+echo_voice_state_t echo_voice_state(void) { return ECHO_VOICE_STATE_IDLE; }
 
 #endif /* CONFIG_ECHO_VOICE_ENABLED */

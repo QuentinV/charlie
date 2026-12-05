@@ -266,11 +266,66 @@ The getters the firmware registers itself (`echo_screen_vars.cpp`):
 | `core.sensors.humidity` | `48.2` |
 | `core.display.main` | `800x1280` |
 | `core.display.aux` | `320x480` |
+| `core.charlie.status` | `Inactif`, `A l'ecoute`, `Un instant...`, `Reponse`, `Hors ligne` |
+| `core.charlie.answer` | the last text Charlie pushed, cleared after `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` (8 s) |
 
 They are declared without a ttl: the UI task re-reads each one on every iteration
 and refreshes a bound widget only when the text changed, so a clock ticks without
 a publish. The three clock values are empty until SNTP has set the clock, so a
 panel never reads `01:00` on a fresh boot.
+
+The two `core.charlie.*` values are registered by the sticky header
+(`echo_screen_header.cpp`, `CONFIG_ECHO_SCREEN_HEADER_ENABLED`): the status is
+`echo_ha_is_connected()` combined with `echo_voice_state()`, the answer is the
+server's `feedback` text (`ECHO_EVT_HA_TEXT`, screen 0). With the header compiled
+out they do not exist, so a template that binds them renders the literal
+`{{core.charlie.status}}` — bind them only against firmware that has the header.
+
+### The 10.1-inch sticky header
+
+The 10.1" panel carries a band that survives every page swap: the clock on the
+left, Charlie's state and a coloured dot on the right, and the last answer in the
+middle. It is built on the display's top layer
+(`lv_display_get_layer_top()`), not inside a page, because `es_render_page()`
+gives every page its own LVGL screen and pages are swapped with
+`lv_screen_load()` — anything living on a page goes away with it.
+
+| State | Word | Dot |
+| --- | --- | --- |
+| no WebSocket to Charlie | `Hors ligne` | red |
+| connected, waiting for the wake word | `Inactif` | muted |
+| recording / follow-up window open | `A l'ecoute` | accent |
+| utterance sent, no reply yet | `Un instant...` | amber |
+| the reply is playing | `Reponse` | accent |
+
+The words are unaccented ASCII on purpose: the fonts carry Latin-1 and the bundle
+compiler caps text at it, the same reason the aux pages say `Derniere etape`.
+
+Behaviour worth knowing:
+
+* **It hides itself.** The band is only shown while the active 10.1" screen is one
+  of the bundle's own pages. The waiting message, `echo_status`, the OTA screen
+  and the power overlay load screens of their own, and the band must not cover
+  their top — nor should the 3.5" panel ever get one.
+* **Its height is reserved.** `es_render_page()` adds
+  `CONFIG_ECHO_SCREEN_HEADER_HEIGHT` (56 px) to the page's top padding, so a page
+  root cannot start underneath the band. Page content is therefore 1224 px tall,
+  not 1280.
+* **It does not eat taps.** The band is not clickable, so a touch inside it goes
+  to whatever sits below that point on the page (there is nothing there: the
+  band's height is empty padding).
+* **The answer expires.** The server's `feedback` text is clipped to one line
+  (56 characters, `...` when longer), whitespace runs collapsed, and cleared after
+  `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` (8 s). Text on the server's other
+  `updateDisplays` screens is ignored.
+* **Nothing here polls LVGL off-task.** The event handler only copies the text
+  into a buffer under a `portMUX`; `es_header_tick()` runs on the UI task from the
+  service hook and rewrites a label only when its composed text changed (the
+  clock changes once a minute, the state once per turn).
+* **"Un instant..." cannot hang.** `echo_voice_state()` reports
+  `ECHO_VOICE_STATE_PROCESSING` only until
+  `CONFIG_ECHO_VOICE_PROCESSING_MAX_MS` (20 s) after the utterance end, so a silent
+  server leaves the band on `Inactif` instead of waiting for ever.
 
 ### How a refresh reaches the panel
 
@@ -353,12 +408,24 @@ message painted by `echo_ui`.
 
 ### Navigation
 
-Each panel has its own page stack. `navigate` pushes, `back` pops. Built-in
-gestures do the same without a bound action:
+Each panel has its own page stack. `navigate` pushes, `back` pops. A horizontal
+swipe does the same without a bound action:
 
-* swipe left / right — next / previous page for that panel;
-* swipe up / down — scroll the page;
-* PAJ7620 forward / backward — enter / back.
+* swipe left — next page for that panel;
+* swipe right — previous page for that panel.
+
+That is the device's whole gesture vocabulary for navigation. Everything else the
+PAJ7620U2 reports (up/down, forward/backward, clockwise/counter-clockwise, wave)
+is logged at debug level and ignored, and swipes up/down do not scroll either.
+Forward/backward is the reason for the restriction: it fires whenever a hand
+reaches towards the panel, so letting it step pages meant a reach for a button
+changed the page under the finger instead.
+
+The filter covers the built-in default only. A page that binds `on.gesture` still
+receives *every* kind, because the parser maps all six keys (`swipeLeft`,
+`swipeRight`, `swipeUp`, `swipeDown`, `forward`, `backward`) to the same action
+list — do not bind `forward` / `backward` unless a page really wants the sensor's
+reach signal.
 
 ### Which events actually run
 
@@ -426,6 +493,9 @@ allocate from PSRAM rather than a fixed pool.
 | `CONFIG_ECHO_SCREEN_POLL_INTERVAL_S` | `30` | Revision poll interval, seconds. |
 | `CONFIG_ECHO_SCREEN_REMOTE_VAR_REFRESH_MS` | `1000` | Floor between two `external.*` batches. |
 | `CONFIG_ECHO_SCREEN_BUNDLE_PATH` | `/storage/ui/bundle.json` | Cached bundle path (a `.prev` copy sits next to it). |
+| `CONFIG_ECHO_SCREEN_HEADER_ENABLED` | `y` | Sticky header on the 10.1" panel (clock, state, last answer). |
+| `CONFIG_ECHO_SCREEN_HEADER_HEIGHT` | `56` | Height of that band, px; reserved as top padding on every page. |
+| `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` | `8000` | How long a server answer stays in the band. |
 
 The server address comes from the `echo_ha` configuration; the device sends its
 MAC in the `X-Echo-Mac` header on every request. v1 has no shared secret.
@@ -493,8 +563,8 @@ limit changes, update `UI_LIMITS` in `schema.ts` and `ES_MAX_*` in
 | Remote values frozen | Charlie could not be reached: the device keeps the last value and retries about once a second until an answer arrives. (The store records a `stale` flag but nothing dims a stale value yet — see `TODO.md`.) |
 | Text renders as boxes | A font size outside 12/16/20/28/40/56, or a glyph outside Latin-1. |
 | A label is clipped, a button is a small square | The widget has no width of its own, so it is sized to its content — and a `100%` child of a content-sized wrapper collapses. Give the wrapper `data-w="100%"` (see the sizing note in §4). |
-| Touches land somewhere else | The controller reports in **its own** coordinate space, which the module vendor configures and which need not match the panel: on this 10.1" module a bottom-left tap reads `(245,1045)` and a top-right one `(789,14)`, not `(0,1279)`/`(799,0)`, so the raw space is offset *and* compressed inside the display. The driver maps it explicitly (`echo_display_touch.cpp`); the boot log's `touch map:` line says which axis order and which calibration are in use, and `touch calibration:` prints the raw readings for the display's corners. Re-measure for another batch by tapping the four corners and reading `contact … raw=(x,y)`, then set `CONFIG_ECHO_DISPLAY_TOUCH_CAL_*`. A raw value the space cannot produce is **dropped, not clamped** — a clamped coordinate is a press on a widget nobody touched. |
-| A tap does nothing at all | In the order worth checking: (1) **the touch never reached the tree** — publish the probe page with `ECHO_UI_PROBE=1` (see §12.1) and look for `tap on widget "probe-br"`: five 800x250 targets make a miss a physical impossibility, and a missing line narrows it to the mapping or the driver; (2) the widget is not where it looks (see the sizing note in §4, and the row above); (3) the press drifted past `CONFIG_LV_INDEV_DEF_SCROLL_LIMIT` (25 px) and a scrollable ancestor took it: LVGL sends `LV_EVENT_RELEASED` but only sends `LV_EVENT_CLICKED` when no scroll object engaged, so the tap vanishes with nothing on screen to show for it. The renderer clears `LV_OBJ_FLAG_SCROLLABLE` on every node **and on the page screen**, so only `list`/`scroll` (or a page that asks for `data-scroll`) can steal a tap. Read the log: `es_render` prints `press`/`release` on a bound widget and `tap on widget "id" (n actions)` when a chain runs — press + release without a tap line is a swallowed tap, no press at all is a touch that never arrived. |
+| Touches land somewhere else | The controller reports in **its own** coordinate space, which the module vendor configures and which need not match the panel. Three traps: (1) **the point bytes parsed at the wrong offset and endianness** — this module answers at `0x8150` with `x_lo, x_hi, y_lo, y_hi, size_lo, size_hi`, **no track-id byte**, both pairs little endian, while the datasheet layout (`id, x_hi, x_lo, y_hi, y_lo`) spliced y's low byte onto x's high byte and put a tap on the bottom edge 220 px up the screen; tapping the four corners is what proves the layout (see `gt_poll()`, and `contact ... raw=(x,y)` in the log); (2) a stale `CONFIG_ECHO_DISPLAY_TOUCH_CAL_*` box — the old 245/789/14/1045 had been measured *through* that misparse, and a `Y_MAX` below the real bottom edge pins every touch to the corner `(0,1279)`, where no widget is, so the buttons looked dead while the log said `gesture TAP`; (3) a wrong axis order (`SWAP_XY`) or mirror. This 10.1" unit measures x 12..776, y 16..1267 for its 800x1280 — about one percent inside each edge, which is where a finger centre lands — and that is what the shipped `CAL_*` values say. The boot log's `touch map:` line names the source in use (`calibrated corners` / `announced range` / `raw counts as pixels`), warns when a calibration is ignored because it does not fit the announced range, and warns once when a raw value falls outside the span in use, because a clamped coordinate is a press on a widget nobody touched. Re-measure for another batch by tapping the four corners and reading `contact ... raw=(x,y)`, then set `CONFIG_ECHO_DISPLAY_TOUCH_CAL_*`. |
+| A tap does nothing at all | In the order worth checking: (1) **the touch never reached the tree** — publish the probe page with `ECHO_UI_PROBE=1` (see §12.1) and look for `tap on widget "probe-br"`: five 800x230 targets make a miss a physical impossibility, and a missing line narrows it to the mapping or the driver; (2) the widget is not where it looks (see the sizing note in §4, and the row above); (2b) **a plain container under the finger** — `lv_obj_constructor()` sets `clickable = 1` on *every* object, so a `row`/`col`/label/image/rule with no `tap` binding accepted the press and did nothing, leaving no line at all, which is exactly what a 220 px mapping error looked like; the renderer now clears `LV_OBJ_FLAG_CLICKABLE` on that furniture unless it binds `tap` or `longPress`, so the press falls through to the page screen and logs `tap on page background at (x,y): no widget under the finger` — the finger's own position, and the shortest route to a mapping bug; (3) the press drifted past `CONFIG_LV_INDEV_DEF_SCROLL_LIMIT` (25 px) and a scrollable ancestor took it: LVGL sends `LV_EVENT_RELEASED` but only sends `LV_EVENT_CLICKED` when no scroll object engaged, so the tap vanishes with nothing on screen to show for it. The renderer clears `LV_OBJ_FLAG_SCROLLABLE` on every node **and on the page screen**, so only `list`/`scroll` (or a page that asks for `data-scroll`) can steal a tap. Read the log: `es_render` prints `press`/`release` on a bound widget and `tap on widget "id" (n actions)` when a chain runs — press + release without a tap line is a swallowed tap, no press at all is a touch that never arrived. |
 | A tap's action has no effect | `es_fetch` logs `action "x" refused: {ok:false…}` (the server answers 200 with an error payload) and the server logs `[ui] action x failed in N ms`. |
 
 ### 12.1 The tap probe
@@ -505,7 +575,7 @@ which is how a mis-mapped touch controller stayed invisible for weeks.
 
 `ECHO_UI_PROBE=1` (read in `src/echo/cook/publish.ts`) publishes a diagnostic page
 as the **main panel's default page**, so reaching it needs no tap either. It holds
-five 800x250 targets, ids `probe-tl`, `probe-tr`, `probe-mid`, `probe-bl`,
+five 800x230 targets, ids `probe-tl`, `probe-tr`, `probe-mid`, `probe-bl`,
 `probe-br`, each with a harmless `reload` action: the device logs
 `tap on widget "probe-br" (1 actions)`, which says exactly which part of the panel
 was reachable. Unset the variable and republish to restore the kitchen UI.
@@ -523,7 +593,7 @@ compiled from the household's state on every publish.
 
 | Page | Panel | Content |
 | --- | --- | --- |
-| `home` | main | clock, "recette en cours", the live timers, the way in |
+| `home` | main | "recette en cours", the live timers, the way in (the clock is on the sticky header, §5) |
 | `recipes` | main | the 12 most recent recipes; tapping one calls `cook.open` |
 | `cook-01`…`cook-NN` | main | one screen per step: progress, the step, "ensuite :", the step's timer, Précédent/Suivant/Terminer |
 | `timers` | main | the live timers (3 fixed rows), the last 5 rings muted under a rule, `+5`/`+10 min`, cancel next/all |
