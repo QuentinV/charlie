@@ -10,12 +10,14 @@
 import { RecipeRecord, RestApis } from '../../types';
 import {
     RECIPE_ACTIONS,
+    createManualRecipe,
     getRecipe,
     importRecipe,
     listRecipes,
     removeRecipe,
     runRecipeAction,
     searchRecipes,
+    updateRecipe,
 } from './index';
 import { RecipeSort } from './parse';
 
@@ -31,6 +33,14 @@ export function publicRecipe(record: RecipeRecord) {
 
 function sortOf(value: unknown): RecipeSort {
     return value === 'relevance' ? 'relevance' : 'rating';
+}
+
+/** Who wrote or edited the recipe: the authenticated user, or the body's hint. */
+function userNameOf(user: unknown, body: any): string | undefined {
+    return (
+        (user as any)?.name ??
+        (typeof body?.user === 'string' ? body.user : undefined)
+    );
 }
 
 const routes: RestApis = {
@@ -60,6 +70,26 @@ const routes: RestApis = {
                 scanId: { type: 'string', required: false },
                 limit: { type: 'number', required: false },
             },
+        },
+        post: {
+            fullHandler: async ({ body, user }, res: any) => {
+                try {
+                    const record = await createManualRecipe(
+                        body?.recipe ?? body,
+                        userNameOf(user, body)
+                    );
+                    res.json({ recipe: publicRecipe(record) });
+                } catch (e) {
+                    // A draft the household half filled in is a 400 with the
+                    // reason (a title, an ingredient): nothing is stored.
+                    res.status(400).json({
+                        message:
+                            (e as any)?.message ?? 'the recipe is not valid',
+                    });
+                }
+            },
+            description:
+                'Write a recipe into the library: {recipe: {title, estimatedFor, prepTimeS, cookTimeS, ingredients, steps}}',
         },
     },
     'recipes/search': {
@@ -143,6 +173,31 @@ const routes: RestApis = {
                     : { error: 'not found' };
             },
             description: 'One saved recipe, with its ingredients and steps',
+        },
+        put: {
+            fullHandler: async ({ params, body, user }, res: any) => {
+                try {
+                    const record = await updateRecipe(
+                        params.id,
+                        body?.recipe ?? body,
+                        userNameOf(user, body)
+                    );
+                    if (!record) {
+                        // An id nothing stored is the one distinction a client
+                        // acts on: 404 (gone) versus 400 (my draft is wrong).
+                        res.status(404).json({ message: 'recipe not found' });
+                        return;
+                    }
+                    res.json({ recipe: publicRecipe(record) });
+                } catch (e) {
+                    res.status(400).json({
+                        message:
+                            (e as any)?.message ?? 'the recipe is not valid',
+                    });
+                }
+            },
+            description:
+                'Replace the payload of a saved recipe (provenance, rating and createdAt are kept)',
         },
         delete: {
             handler: async ({ params }) => ({

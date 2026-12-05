@@ -11,9 +11,11 @@
  * into the shopping list through the same deterministic fold
  * (`skills/recipes/recipe.ts`).
  */
+import { v4 as uuid } from 'uuid';
 import { Recipe, RecipeRecord } from '../../types';
 import { log } from '../../manager/services/activities';
 import { foldName } from '../shopping/items.logic';
+import { normalizeRecipeDraft } from './draft';
 import {
     MAX_CANDIDATES,
     fetchMarmitonRecipe,
@@ -43,6 +45,7 @@ export {
 };
 export { spokenRecipeQuery };
 export type { RecipeCandidate, RecipeSort };
+export type { RecipeDraft } from './draft';
 
 /** Follow-ups the UI and the agent offer on a stored recipe. */
 export const RECIPE_ACTIONS = [
@@ -238,6 +241,87 @@ export async function saveScannedRecipe(
 
     log('recipes', `Saved the scanned recipe « ${record.recipe.title} »`, {
         context: { sourceKey, ingredients: recipe.ingredients?.length ?? 0 },
+    });
+    return record;
+}
+
+/**
+ * Write a recipe into the household library, by hand.
+ *
+ * Identity is the **document itself** (`manual:<uuid>`), not the folded title: two
+ * hand-written "Crêpes" are two recipes the household distinguishes (a variant is
+ * a variant), so nothing merges behind its back — a folded title is only the
+ * identity of a *document*, which is why a scan without an id uses it and a
+ * written recipe does not.
+ *
+ * `draft.ts` decides what is storable; a missing title or an empty ingredient list
+ * throws (the route answers 400) and writes nothing.
+ */
+export async function createManualRecipe(
+    draft: unknown,
+    user?: string
+): Promise<RecipeRecord> {
+    const recipe = normalizeRecipeDraft(draft);
+
+    const record = await upsertRecipe({
+        sourceKey: recipeSourceKey('manual', uuid()),
+        source: 'manual',
+        recipe,
+        summary: summarizeRecipe(recipe),
+        ...(user ? { user } : {}),
+    });
+
+    log('recipes', `Wrote the recipe « ${recipe.title} »`, {
+        context: {
+            sourceKey: record.sourceKey,
+            ingredients: recipe.ingredients.length,
+            steps: recipe.steps.length,
+        },
+    });
+    return record;
+}
+
+/**
+ * Replace the payload of a stored recipe, whatever its source.
+ *
+ * Identity and provenance stay: an edited page keeps its `sourceUrl`, its image
+ * and its rating (a rating is the **page's**, not the household's), a scan keeps
+ * its `scanId`, and `createdAt` does not move. The store recomputes the folds and
+ * the French one-liner from the new payload, so the library searches and the voice
+ * speaks what is now stored.
+ *
+ * `undefined` when the id is unknown — the route answers 404. An invalid draft
+ * writes nothing (it throws before the upsert).
+ */
+export async function updateRecipe(
+    id: string,
+    draft: unknown,
+    user?: string
+): Promise<RecipeRecord | undefined> {
+    const existing = await getRecipe(id);
+    if (!existing) return undefined;
+
+    const recipe = normalizeRecipeDraft(draft);
+    const {
+        _id,
+        titleFold,
+        ingredientsFold,
+        createdAt,
+        updatedAt,
+        summary,
+        ...provenance
+    } = existing;
+
+    const record = await upsertRecipe({
+        ...provenance,
+        recipe,
+        summary: summarizeRecipe(recipe, existing.rating),
+        createdAt: existing.createdAt,
+        ...(user ? { user } : {}),
+    });
+
+    log('recipes', `Edited the recipe « ${recipe.title} »`, {
+        context: { recipeId: id, sourceKey: existing.sourceKey },
     });
     return record;
 }

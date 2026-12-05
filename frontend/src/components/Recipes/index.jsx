@@ -8,6 +8,7 @@ import {
     Dialog,
     DialogActions,
     DialogContent,
+    DialogContentText,
     DialogTitle,
     Divider,
     IconButton,
@@ -22,12 +23,14 @@ import SearchIcon from '@mui/icons-material/Search';
 import AddIcon from '@mui/icons-material/Add';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import EditIcon from '@mui/icons-material/Edit';
 import ShoppingCartIcon from '@mui/icons-material/ShoppingCart';
 import LinkIcon from '@mui/icons-material/Link';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { api, apiStrict } from '../../api/charlie';
 import { RecipeBody } from '../RecipeBody';
+import { RecipeDialog } from './RecipeDialog';
 
 /** A pasted link or a search term: the field accepts both. */
 const isUrl = (value) => /^https?:\/\//i.test((value ?? '').trim());
@@ -60,6 +63,17 @@ export const Recipes = () => {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
+    /** The hand-written editor: `null` closed, `{ record: null }` a new recipe. */
+    const [editor, setEditor] = useState(null);
+    /** A delete waits for the confirm dialog: the record it would remove. */
+    const [removeTarget, setRemoveTarget] = useState(null);
+    const [removeError, setRemoveError] = useState('');
+
+    const openEditor = useCallback((record = null) => {
+        setError('');
+        setNotice('');
+        setEditor({ record });
+    }, []);
 
     const loadLibrary = useCallback(async () => {
         const res = await api('recipes?limit=50');
@@ -187,18 +201,66 @@ export const Recipes = () => {
         [t]
     );
 
-    const remove = useCallback(
-        async (id) => {
-            setBusy(true);
-            try {
-                await api(`recipes/${id}`, { method: 'DELETE' });
-                if (selected?.id === id) setSelected(null);
-                await loadLibrary();
-            } finally {
-                setBusy(false);
-            }
+    /**
+     * Deleting a recipe is asked twice: the row's bin only **opens** the dialog,
+     * and `DELETE /api/recipes/:id` is called from its confirm button alone — a
+     * stray tap on a library row must not lose a hand-written recipe.
+     */
+    const askRemove = useCallback((record) => {
+        setRemoveError('');
+        setRemoveTarget(record);
+    }, []);
+
+    const cancelRemove = useCallback(() => {
+        setRemoveTarget(null);
+        setRemoveError('');
+    }, []);
+
+    const removeConfirmed = useCallback(async () => {
+        const id = removeTarget?.id;
+        if (!id) return;
+
+        setBusy(true);
+        setRemoveError('');
+        try {
+            await api(`recipes/${id}`, { method: 'DELETE' });
+            // Whatever showed the deleted record goes away with it: an editor
+            // left open on it would only fail its next save.
+            if (selected?.id === id) setSelected(null);
+            if (editor?.record?.id === id) setEditor(null);
+            setNotice(
+                t('recipes.deleted', {
+                    title: removeTarget?.recipe?.title ?? '',
+                })
+            );
+            setRemoveTarget(null);
+            await loadLibrary();
+        } catch (e) {
+            // The row is still there: the same dialog retries, with the reason.
+            setRemoveError(e?.message ?? t('recipes.deleteFailed'));
+        } finally {
+            setBusy(false);
+        }
+    }, [editor, loadLibrary, removeTarget, selected, t]);
+
+    /**
+     * The editor wrote a record (`POST /api/recipes`, or `PUT /api/recipes/:id`
+     * when it was opened on a stored one): reload the library so the row is
+     * there, and open the recipe on **what the server stored** — the folds and the
+     * summary are computed there, not here.
+     */
+    const recipeSaved = useCallback(
+        async (record) => {
+            if (!record) return;
+            setNotice(
+                t(editor?.record?.id ? 'recipes.updated' : 'recipes.created', {
+                    title: record.recipe?.title ?? '',
+                })
+            );
+            await loadLibrary();
+            setSelected(record);
         },
-        [loadLibrary, selected]
+        [editor, loadLibrary, t]
     );
 
     return (
@@ -378,9 +440,25 @@ export const Recipes = () => {
 
             <Divider />
             <Box>
-                <Typography variant="subtitle1" gutterBottom>
-                    {t('recipes.library')}
-                </Typography>
+                <Stack
+                    direction="row"
+                    spacing={1}
+                    alignItems="center"
+                    justifyContent="space-between"
+                    sx={{ mb: 1 }}
+                >
+                    <Typography variant="subtitle1">
+                        {t('recipes.library')}
+                    </Typography>
+                    <Button
+                        size="small"
+                        startIcon={<AddIcon />}
+                        disabled={busy}
+                        onClick={() => openEditor()}
+                    >
+                        {t('recipes.write')}
+                    </Button>
+                </Stack>
                 {!library.length ? (
                     <Alert severity="info" variant="outlined">
                         {t('recipes.libraryEmpty')}
@@ -444,12 +522,22 @@ export const Recipes = () => {
                                             <ShoppingCartIcon fontSize="small" />
                                         </IconButton>
                                     </Tooltip>
+                                    <Tooltip title={t('common.edit')}>
+                                        <IconButton
+                                            size="small"
+                                            aria-label={t('common.edit')}
+                                            disabled={busy}
+                                            onClick={() => openEditor(record)}
+                                        >
+                                            <EditIcon fontSize="small" />
+                                        </IconButton>
+                                    </Tooltip>
                                     <Tooltip title={t('common.delete')}>
                                         <IconButton
                                             size="small"
                                             color="error"
                                             disabled={busy}
-                                            onClick={() => remove(record.id)}
+                                            onClick={() => askRemove(record)}
                                         >
                                             <DeleteOutlineIcon fontSize="small" />
                                         </IconButton>
@@ -513,17 +601,75 @@ export const Recipes = () => {
                 </DialogContent>
                 <DialogActions>
                     <Button
+                        startIcon={<EditIcon />}
+                        disabled={busy || !selected?.id}
+                        onClick={() => openEditor(selected)}
+                    >
+                        {t('common.edit')}
+                    </Button>
+                    <Button
                         startIcon={<ShoppingCartIcon />}
                         disabled={busy || !selected?.id}
                         onClick={() => addToShopping(selected.id)}
                     >
                         {t('recipes.addToShopping')}
                     </Button>
+                    <Button
+                        startIcon={<DeleteOutlineIcon />}
+                        color="error"
+                        disabled={busy || !selected?.id}
+                        onClick={() => askRemove(selected)}
+                    >
+                        {t('common.delete')}
+                    </Button>
                     <Button onClick={closeRecipe}>
                         {t('common.close')}
                     </Button>
                 </DialogActions>
             </Dialog>
+            <Dialog
+                open={!!removeTarget}
+                onClose={cancelRemove}
+                maxWidth="xs"
+                fullWidth
+            >
+                <DialogTitle>{t('recipes.deleteTitle')}</DialogTitle>
+                <DialogContent>
+                    <Stack spacing={2}>
+                        {!!removeError && (
+                            <Alert
+                                severity="error"
+                                onClose={() => setRemoveError('')}
+                            >
+                                {removeError}
+                            </Alert>
+                        )}
+                        <DialogContentText>
+                            {t('recipes.deleteWarning', {
+                                title: removeTarget?.recipe?.title ?? '',
+                            })}
+                        </DialogContentText>
+                    </Stack>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={cancelRemove} disabled={busy}>
+                        {t('common.cancel')}
+                    </Button>
+                    <Button
+                        color="error"
+                        disabled={busy}
+                        onClick={removeConfirmed}
+                    >
+                        {t('common.delete')}
+                    </Button>
+                </DialogActions>
+            </Dialog>
+            <RecipeDialog
+                open={!!editor}
+                record={editor?.record ?? null}
+                onClose={() => setEditor(null)}
+                onSaved={recipeSaved}
+            />
         </Stack>
     );
 };
