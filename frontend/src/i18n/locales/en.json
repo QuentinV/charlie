@@ -602,6 +602,7 @@
     "vision.takePhoto": "Take a photo",
     "vision.dropHint": "or drop an image here (JPEG, PNG, WebP)",
     "vision.uploadFailed": "Upload failed.",
+    "vision.uploadTooLarge": "The photo is too large to upload.",
     "vision.typeTitle": "Document type",
     "vision.typeAuto": "Detect automatically",
     "vision.typeForced": "forced type",

@@ -112,6 +112,12 @@ answer `pending` and the client polls (`frontend/src/components/Vision`).
 | `vision.enabled` | the tab, the upload route, the tools (on unless set to false) |
 | `vision.keepScans` | how many images are kept on disk (default 50, oldest rotated out) |
 | `vision.maxImageMb` | largest accepted upload (default 25) |
+| `vision.maxImageSide` | longest side sent to the model (default 1536): the photo is downscaled first, so a phone snapshot cannot overflow the vision context |
+
+Every image handed to the model is bounded first (`ai/image.ts`): Qwen3-VL spends
+roughly one token per 28x28 patch, so an un-resized 3 MP photo is ~4 000 image
+tokens and llama.cpp rejects the request against the model's context. A data URL
+that already fits, or whose header cannot be read, is passed through untouched.
 
 ## Measurements that shaped the design
 

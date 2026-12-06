@@ -17,6 +17,7 @@ import {
 import {
     decodeEchoId,
     normalizeIp,
+    normalizeMac,
     registerVersions,
 } from './identity';
 import { EchoVersions } from '../types';
@@ -28,7 +29,7 @@ export const connectedEchos: { [key: string]: any } = {};
 /** ip -> MAC of the device connected from that address. */
 const macByIp: { [ip: string]: string } = {};
 /** MAC -> live ip, used to reach a device by its canonical id. */
-const ipByMac: { [mac: string]: string } = {};
+export const ipByMac: { [mac: string]: string } = {};
 
 /**
  * MAC reported by the device connected from `ip` (`undefined` for firmware
@@ -37,12 +38,20 @@ const ipByMac: { [mac: string]: string } = {};
 export const getEchoMacByIp = (ip: string): string | undefined => macByIp[ip];
 
 /**
- * Live ip of a device from its canonical id (`aa-bb-cc-dd-ee-ff`) or a raw ip.
- * Only a MAC needs the index: an ip id is already the address to reach.
+ * Live ip of a device from its canonical id (`aa-bb-cc-dd-ee-ff`), the colon
+ * MAC the UI store keys a bundle by (`aa:bb:cc:dd:ee:ff`), or a raw ip. Only a
+ * MAC needs the index: an ip id is already the address to reach.
  */
 export function resolveConnectedIp(id?: string | null): string | undefined {
     const { mac, ip } = decodeEchoId(id);
-    return mac ? ipByMac[mac] : normalizeIp(ip);
+    if (mac) return ipByMac[mac];
+    /* `decodeEchoId` only knows the dashed url form, so the colon MAC that
+     * `registerVersions` reports and `publishUiBundle` keys a bundle by was read
+     * as an ip, while `ipByMac` is keyed by the colon form. Same device: take
+     * it, or the `uiReload` wake misses on every publish. */
+    const colon = normalizeMac(id);
+    if (colon) return ipByMac[colon];
+    return normalizeIp(ip);
 }
 
 /**

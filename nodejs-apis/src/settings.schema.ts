@@ -154,6 +154,13 @@ const schema: JSONSchema7 = {
             title: 'Largest accepted scan image (MB)',
             tags: ['Vision'],
         },
+        'vision.maxImageSide': {
+            type: 'number',
+            title: 'Largest side of a photo sent to the model (px)',
+            description:
+                'A photo is downscaled to this longest side before the vision model reads it. A larger side reads small text better but costs image tokens (the model has a fixed context); see llm/presets/charlie.ini.',
+            tags: ['Vision'],
+        },
     },
 };
 
