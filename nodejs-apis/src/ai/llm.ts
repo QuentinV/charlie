@@ -4,6 +4,7 @@ import { log as ogLog } from '../manager/services/activities';
 import { Activity } from '../types';
 import * as memory from './memory';
 import { ConversationEntry, MemorySummary } from './memory.types';
+import { resizeImageForModel } from './image';
 import { clearPending } from './voiceProfile';
 import {
     LlmChatCompletionsChoicesTool,
@@ -325,6 +326,9 @@ export async function describeImage(
     // A fast (tiny) model may be requested for a first look; the heavy one is
     // the default (see `fastVisionModel()`).
     const model = modelOverride ?? VISION_MODEL;
+    // A phone photo overflows the vision model's context (llama.cpp rejects it
+    // outright): bound the image before sending. See `ai/image.ts`.
+    image = await resizeImageForModel(image);
     try {
         const res = await req(
             {
@@ -394,6 +398,8 @@ export async function visionJson(
     options: VisionJsonOptions
 ): Promise<string | null> {
     const model = options.model ?? VISION_MODEL;
+    // Same bound as `describeImage`: a document photo is not context-sized.
+    image = await resizeImageForModel(image);
     try {
         const res = await req(
             {
