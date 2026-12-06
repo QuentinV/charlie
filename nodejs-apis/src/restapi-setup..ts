@@ -80,6 +80,17 @@ export async function setupRestApi() {
     // Error handler
     app.use((err: any, req: any, res: any, next: any) => {
         console.error(err.stack);
+        const status = err?.status ?? err?.statusCode ?? 500;
+        // A client error (a payload over the configured limit, malformed JSON)
+        // is the caller's to fix: answer its status and a readable message.
+        // Anything else stays a generic 500 — the stack is in the log, not the
+        // body, so internal details never leak.
+        if (status >= 400 && status < 500) {
+            res.status(status).json({
+                message: err?.message ?? 'Invalid request',
+            });
+            return;
+        }
         res.status(500).json({ message: 'Something went wrong!' });
     });
 

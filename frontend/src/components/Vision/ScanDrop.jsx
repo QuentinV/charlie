@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import PhotoCameraIcon from '@mui/icons-material/PhotoCamera';
 import { useTranslation } from 'react-i18next';
-import { api } from '../../api/charlie';
+import { apiStrict } from '../../api/charlie';
 
 /**
  * Photo picker of the Scan tab: the phone camera (`capture`), a file, or a drag
@@ -26,7 +26,7 @@ export const ScanDrop = ({ type, disabled, onScan, onError }) => {
             const query = `vision/scans?source=ui${
                 type ? `&type=${encodeURIComponent(type)}` : ''
             }`;
-            const res = await api(query, {
+            const res = await apiStrict(query, {
                 method: 'POST',
                 headers: { 'Content-Type': file.type || 'image/jpeg' },
                 body: file,
@@ -37,7 +37,13 @@ export const ScanDrop = ({ type, disabled, onScan, onError }) => {
             }
             onScan(res.scan);
         } catch (e) {
-            onError(e?.message ?? String(e));
+            // A 413 means a proxy refused the body (nginx's default 1 MB, or the
+            // API's `vision.maxImageMb`): say so instead of the generic failure.
+            onError(
+                e?.status === 413
+                    ? t('vision.uploadTooLarge')
+                    : e?.message ?? String(e)
+            );
         } finally {
             setBusy(false);
         }
