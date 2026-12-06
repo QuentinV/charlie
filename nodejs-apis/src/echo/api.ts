@@ -23,6 +23,7 @@ import {
     resolveFirmwareBinary,
 } from './firmware';
 import {
+    bumpUiRevision,
     getUiBundle,
     getUiRevision,
     publishUiBundle,
@@ -31,6 +32,7 @@ import {
 import { resolveVars } from './ui/vars';
 import { runUiAction } from './ui/actions';
 import { compileHtmlResult } from './ui/render';
+import { notifyUiReload } from './ui/notify';
 
 /**
  * Address to send a live command to, from a settings id: the ip of the
@@ -340,6 +342,25 @@ const routes: RestApis = {
             handler: async ({ params }) => {
                 const restored = await rollbackUiBundle(deviceMac(params.id));
                 return restored ?? { error: 'no previous revision' };
+            },
+        },
+    },
+    /*
+     * Force a re-fetch without changing the UI: the revision moves (and the
+     * hash/ETag with it), so a panel stuck on an equal but older revision
+     * downloads again. A write, so it stays behind the auth gate: it is not in
+     * the public allowlist (auth/middleware.ts).
+     */
+    'echo/:id/ui/refresh': {
+        post: {
+            handler: async ({ params }) => {
+                const mac = deviceMac(params.id);
+                const bumped = await bumpUiRevision(mac);
+                if (!bumped) {
+                    return { ok: false, error: 'no bundle published' };
+                }
+                // Wake the device now instead of on its next 30 s poll.
+                return { ok: true, ...bumped, notified: notifyUiReload(mac) };
             },
         },
     },

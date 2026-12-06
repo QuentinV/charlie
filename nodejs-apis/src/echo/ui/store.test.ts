@@ -1,5 +1,6 @@
 import { cs } from '../../core/db';
 import {
+    bumpUiRevision,
     clearUiBundle,
     getUiBundle,
     getUiRevision,
@@ -68,10 +69,14 @@ beforeEach(() => {
 });
 
 describe('ui bundle store', () => {
-    it('publishes a valid bundle as revision 1 with a real hash', async () => {
+    it('publishes a valid bundle with a clock-seeded revision', async () => {
         const result = await publishUiBundle(MAC, validBundle());
         expect(result.ok).toBe(true);
-        expect(result.rev).toBe(1);
+        // A fresh document is seeded from the clock, never from 1: the device
+        // compares revisions for equality, so restarting at 1 could strand a
+        // panel holding a cached bundle from an earlier store.
+        expect(Number.isInteger(result.rev)).toBe(true);
+        expect(result.rev).toBeGreaterThan(1_000_000);
         expect(result.hash).toMatch(/^[0-9a-f]{64}$/);
         expect(docs[MAC].bundle.hash).toBe(result.hash);
     });
@@ -98,9 +103,9 @@ describe('ui bundle store', () => {
         changed.pages[0].root.children[0].text = 'Bonsoir';
         const second = await publishUiBundle(MAC, changed);
 
-        expect(second.rev).toBe(2);
+        expect(second.rev).toBeGreaterThan(first.rev);
         expect(second.hash).not.toBe(first.hash);
-        expect(docs[MAC].previous.rev).toBe(1);
+        expect(docs[MAC].previous.rev).toBe(first.rev);
         expect(docs[MAC].previous.hash).toBe(first.hash);
     });
 
@@ -119,8 +124,12 @@ describe('ui bundle store', () => {
         const second = await publishUiBundle(MAC, changed);
 
         const rolled = await rollbackUiBundle(MAC);
-        expect(rolled?.rev).toBe(3);
-        expect(rolled?.hash).toBe(first.hash);
+        expect(rolled?.rev).toBeGreaterThan(second.rev);
+        // The *content* of the first revision is back ...
+        expect(docs[MAC].bundle.pages[0].root.children[0].text).toBe('Bonjour');
+        // ... and the served bundle agrees with the document on its revision, so
+        // the device does not see a "new" revision on every poll (a loop).
+        expect(docs[MAC].bundle.rev).toBe(rolled?.rev);
         expect(second.hash).not.toBe(first.hash);
     });
 
@@ -137,5 +146,26 @@ describe('ui bundle store', () => {
 
         await clearUiBundle(MAC);
         expect(await getUiBundle(MAC)).toBeNull();
+    });
+
+    it('re-stamps the revision without touching the content', async () => {
+        const first = await publishUiBundle(MAC, validBundle());
+        const pages = JSON.parse(JSON.stringify(docs[MAC].bundle.pages));
+
+        const bumped = await bumpUiRevision(MAC);
+
+        // A panel stuck on an equal revision now differs, so it re-fetches.
+        expect(bumped?.rev).toBeGreaterThan(first.rev);
+        // The hash carries the revision, so it moves with it.
+        expect(bumped?.hash).not.toBe(first.hash);
+        // The UI itself is untouched.
+        expect(docs[MAC].bundle.pages).toEqual(pages);
+        // The document and the bundle it serves agree on the revision.
+        expect(docs[MAC].rev).toBe(bumped?.rev);
+        expect(docs[MAC].bundle.rev).toBe(bumped?.rev);
+    });
+
+    it('answers null when there is no bundle to re-stamp', async () => {
+        expect(await bumpUiRevision(MAC)).toBeNull();
     });
 });
