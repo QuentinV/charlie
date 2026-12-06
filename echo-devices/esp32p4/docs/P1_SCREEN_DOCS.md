@@ -315,9 +315,10 @@ Behaviour worth knowing:
 * **It does not eat taps.** The band is not clickable, so a touch inside it goes
   to whatever sits below that point on the page (there is nothing there: the
   band's height is empty padding) — the two volume buttons are the only clickable
-  widgets in the band.
+  widgets in the band. Each chip answers across the band's full height, so a tap
+  on the band's top or bottom edge still counts.
 * **The volume stepper changes the speaker live.** A `-` / value / `+` chip sits
-  just right of the clock (24 px gap) and moves the speaker volume by
+  just right of the clock (48 px gap) and moves the speaker volume by
   `CONFIG_ECHO_SCREEN_HEADER_VOLUME_STEP` (5) per tap, clamped to 0-100. It calls
   `echo_audio_set_volume()`, which never blocks: the value is stored and applied
   on the codec's next I/O-lock hold (within one capture frame while idle, on the

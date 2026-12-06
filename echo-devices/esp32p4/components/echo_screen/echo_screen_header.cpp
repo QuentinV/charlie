@@ -66,11 +66,20 @@ LV_FONT_DECLARE(echo_font_28);
 /* Volume stepper, sitting just right of the clock. The band itself is not
  * clickable, so only these two buttons take a tap; a touch anywhere else in the
  * band still passes through to the page. */
-#define HEADER_VOL_GAP        24  /* air between the clock and the stepper     */
+#define HEADER_VOL_GAP        48  /* air between the clock and the stepper     */
 #define HEADER_VOL_BTN        34  /* square - / + buttons                      */
 #define HEADER_VOL_BTN_RADIUS 8
 #define HEADER_VOL_VALUE_W    44  /* wide enough for "100"                     */
 #define HEADER_VOL_STEP       CONFIG_ECHO_SCREEN_HEADER_VOLUME_STEP
+/* LVGL descends to a child only while the point is inside its parent's coords
+ * (lv_indev.c: lv_indev_search_obj) and takes the child only while the point is
+ * inside its click area (lv_obj_pos.c: lv_obj_get_click_area = coords grown by
+ * ext_click_pad). A 34 px chip centred in the 56 px band leaves an 11 px dead
+ * strip above and below it, and the stepper's own container was only as tall as
+ * the chip, so a tap on the band's edge reached neither. The container now spans
+ * the band and each chip's click area is grown by this much: the dead strip plus
+ * a pixel of slop. */
+#define HEADER_VOL_HIT        ((HEADER_H_PX - HEADER_VOL_BTN) / 2 + 1)
 #endif
 
 /* A glance surface, not a transcript: the answer is cleared after this long. */
@@ -410,7 +419,10 @@ static void header_build(void)
     lv_obj_remove_style_all(vol);
     lv_obj_set_scrollable(vol, false);
     lv_obj_set_clickable(vol, false);
-    lv_obj_set_size(vol, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    /* Full band height: the pointer hit test only reaches the chips through this
+     * container, so it has to cover every pixel a chip can be tapped at. It stays
+     * non-clickable, so the band between the chips still passes the touch on. */
+    lv_obj_set_size(vol, LV_SIZE_CONTENT, HEADER_H_PX);
     lv_obj_set_flex_flow(vol, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(vol, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
@@ -426,6 +438,7 @@ static void header_build(void)
     lv_label_set_text(minus_l, "-");
     lv_obj_center(minus_l);
     lv_obj_add_event_cb(minus, header_vol_cb, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
+    lv_obj_set_ext_click_area(minus, HEADER_VOL_HIT);
 
     lv_obj_t *vol_value = lv_label_create(vol);
     lv_obj_set_style_text_font(vol_value, &echo_font_20, 0);
@@ -442,6 +455,7 @@ static void header_build(void)
     lv_label_set_text(plus_l, "+");
     lv_obj_center(plus_l);
     lv_obj_add_event_cb(plus, header_vol_cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
+    lv_obj_set_ext_click_area(plus, HEADER_VOL_HIT);
 #endif
 
     /* The answer is the only growing item: the clock and the state keep the
@@ -502,6 +516,20 @@ static void header_build(void)
     if (prev != NULL) {
         lv_display_set_default(prev);
     }
+
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+    /* One-shot: the stepper's geometry is what the pointer hit test walks, so it
+     * belongs in the boot log. A chip that is not where the band thinks it is is
+     * the first suspect when a tap misses. */
+    lv_obj_update_layout(box);
+    lv_area_t area;
+    lv_obj_get_coords(minus, &area);
+    int32_t minus_x1 = area.x1, minus_x2 = area.x2;
+    lv_obj_get_coords(plus, &area);
+    ESP_LOGI(TAG, "volume chips: - x %d..%d, + x %d..%d, y %d..%d",
+             (int)minus_x1, (int)minus_x2, (int)area.x1, (int)area.x2,
+             (int)area.y1, (int)area.y2);
+#endif
 
     ESP_LOGI(TAG, "band ready (%d px, answer %d ms)", HEADER_H_PX, HEADER_ANSWER_MS);
 }
