@@ -8,7 +8,12 @@ import { randomUUID } from 'crypto';
 export type WakeStripper = (text: string) => string | null;
 
 /** Echo-style wake words, matched with `startsWith` (longest first). */
-export const ECHO_WAKE_WORDS = ['charlie, ', 'charlie ', 'charlie. ', 'dis charlie, ', 'salut charlie, ', 'ok charlie, ', 'hey jarvis, ', 'et jarvis ', 'et jarvis, '];
+export const ECHO_WAKE_WORDS = [
+    'charlie, ', 'charlie ', 'charlie. ', 
+    'hey charlie, ', 'hey charlie ', 'hey charlie. ', 
+    'eh charlie, ', 'eh charlie ', 'eh charlie. ', 
+    'et charlie, ', 'et charlie ', 'et charlie.     '
+];
 
 /**
  * Web-UI wake words, matched anywhere in the utterance with word boundaries
