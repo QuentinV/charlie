@@ -3,8 +3,8 @@
  *
  * Everything a tap needs locally stays on the device (`navigate`, `show`,
  * `reload`); these handlers are the handful that need the brain: selecting a
- * recipe, keeping Charlie's session on the same step as the screen, starting or
- * cancelling a timer, finishing the dish.
+ * recipe, keeping Charlie's session on the same step as the screen, starting a
+ * timer, finishing the dish.
  *
  * They are registered on import, like the `ui.enter`/`ui.leave` defaults in
  * `echo/ui/actions.ts`. Selection and finish republish the bundle (a new page
@@ -12,12 +12,7 @@
  * the index so a voice question and the next publish agree with the screen.
  */
 import { addRecipeToShopping, getRecipe } from '../../skills/recipes';
-import {
-    cancelAll,
-    cancelTimer as cancelTimers,
-    listTimers,
-    newTimer,
-} from '../../skills/timers/service';
+import { newTimer } from '../../skills/timers/service';
 import { logEcho } from '../logs';
 import { registerUiAction, UiActionContext } from '../ui/actions';
 import { publishCookUi } from './publish';
@@ -103,17 +98,6 @@ registerUiAction('cook.timer', (params, ctx) => {
     }
     addTimerNote(ctx.mac, { label, ms: result.timer.durationMs, at: Date.now() });
     return { timer: result.timer };
-});
-
-registerUiAction('cook.cancelTimer', (params) => {
-    const slot = numberParam(params?.slot, 0);
-    if (slot < 0) {
-        return { cancelled: cancelAll() };
-    }
-    // Slots are the live order the screen shows (soonest first).
-    const target = listTimers()[slot];
-    if (!target) return { cancelled: 0 };
-    return { cancelled: cancelTimers(target.id).length };
 });
 
 registerUiAction('cook.addToShopping', async (params, ctx) => {

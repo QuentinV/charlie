@@ -611,33 +611,45 @@ compiled from the household's state on every publish.
 
 | Page | Panel | Content |
 | --- | --- | --- |
-| `home` | main | "recette en cours", the live timers, the way in (the clock is on the sticky header, §5) |
+| `home` | main | the rack of six timer cards, "recette en cours", the way in (the clock is on the sticky header, §5) |
 | `recipes` | main | the 12 most recent recipes; tapping one calls `cook.open` |
-| `cook-01`…`cook-NN` | main | one screen per step: progress, the step, "ensuite :", the step's timer, Précédent/Suivant/Terminer |
-| `timers` | main | the live timers (3 fixed rows), the last 5 rings muted under a rule, `+5`/`+10 min`, cancel next/all |
-| `finished` | main | the recap: total time, per-step time, timers used, what the cook said, `Aux courses` / `Refaire` / `Accueil` |
+| `cook-01`…`cook-NN` | main | one screen per step: the rack, progress, the step, "ensuite :", the step's timer, Précédent/Suivant/Terminer |
+| `finished` | main | the rack, then the recap: total time, per-step time, timers used, what the cook said, `Aux courses` / `Refaire` / `Accueil` |
 | `ingredients` | aux | the ingredient lines (16 px, one per line, wrapping) |
 | `aux-done` | aux | headline of the recap |
 | `aux-idle` | aux | clock (`h1`, 56 px) + date (16 px) centred, recipe and timers stacked under a rule |
 
 A recipe is capped at **24 step pages** (the contract allows 32 pages and the
-template owns seven fixed ones); the tail of a longer recipe is merged into the
+template owns six fixed ones); the tail of a longer recipe is merged into the
 last screen rather than dropped.
+
+The root of every page is a column, so the template declares `data-gap` of
+**12 px** on the section itself: that is the air between a page's sections. The
+rack is a column of two rows and carries a `data-pad-y` of its own (12 px), so
+the band keeps air above and below itself while its rows keep the gap between
+them. The widget style has no `margin` — spacing is a container's `gap` (between
+its children) or its `pad*` (inside its own box) — and a page root that declared
+padding would lose the device's 5 px edge margin, which is why only the root's
+gap is set.
 
 ### Live variables
 
 | Path | ttl | Value |
 | --- | --- | --- |
-| `external.timers.summary` | 2000 | `Pates 4:32 · Four 12:10` (live only) |
-| `external.timers.line1`…`line3` | 2000 | one live timer per row, empty when there is none — `Aucun minuteur` when nothing is live *and* nothing rang |
-| `external.timers.done1`…`done5` | 2000 | the last rings, most recent first: `Pates - fini 12:34` (muted rows), empty when absent |
+| `external.timers.summary` | 2000 | `Pates 4:32 · Four 12:10` (live only, one line for the 3.5" panel) |
+| `external.timers.time1`…`time3` | 2000 | the duration the live timer was set for, `HH:MM:SS`; `00:00:00` in an unused slot |
+| `external.timers.name1`…`name3` | 2000 | the live timer's label; empty in an unused slot — `Aucun minuteur` on the first card when nothing is live *and* nothing rang |
+| `external.timers.doneTime1`…`doneTime3` | 2000 | the duration the rung timer was set for, `HH:MM:SS`; `00:00:00` when absent |
+| `external.timers.doneName1`…`doneName3` | 2000 | the label of a rung timer, coloured `#9E2A2A`; empty when absent |
 | `external.timers.count` | 2000 | number of live timers |
 | `external.cook.title` | 5000 | the recipe on screen, or "Aucune recette en cours" |
 | `external.cook.progress` | 5000 | `2/6` |
 
-They are resolved by `echo/ui/vars.ts` (timers from `skills/timers`, the recipe
-from the device's cooking session) and sent as ready-to-print text: the panel
-does no arithmetic and no formatting.
+The three live cards and the three rung cards always resolve, so the rack never
+reflows: an unused slot prints `00:00:00` over an empty name. They are resolved
+by `echo/ui/vars.ts` (timers from `skills/timers`, the recipe from the device's
+cooking session) and sent as ready-to-print text: the panel does no arithmetic
+and no formatting.
 
 ### Actions
 
@@ -647,7 +659,6 @@ does no arithmetic and no formatting.
 | `cook.sync {index}` | remember the step a tap moved to (no publish) |
 | `cook.goto {index}` | move the session and republish (voice / REST) |
 | `cook.timer {ms,label}` | start a kitchen timer (also recorded in the recap) |
-| `cook.cancelTimer {slot}` | cancel the `slot`-th timer (`-1` = all, soonest first) |
 | `cook.note {text}` | remember what the cook said |
 | `cook.finish` | stamp the end and publish the recap |
 | `cook.close` | drop the session and publish the idle UI |

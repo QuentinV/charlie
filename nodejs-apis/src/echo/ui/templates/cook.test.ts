@@ -60,10 +60,12 @@ describe('echo-cook template', () => {
             expect.arrayContaining([
                 COOK_PAGES.home,
                 COOK_PAGES.recipes,
-                COOK_PAGES.timers,
                 COOK_PAGES.auxIdle,
             ])
         );
+        // No page of its own for the timers: the rack of cards rides on the
+        // kitchen pages (see the rack tests below).
+        expect(pageIds(bundle)).not.toContain('timers');
         expect(pageIds(bundle).some((id) => id.startsWith('cook-'))).toBe(false);
         expect(validateBundle(bundle).ok).toBe(true);
     });
@@ -81,8 +83,10 @@ describe('echo-cook template', () => {
         // separator, and the two ways in.
         expect(home).toContain('Recette en cours');
         expect(home).toContain('{{external.cook.title}}');
-        expect(home).toContain('{{external.timers.summary}}');
+        expect(home).toContain('{{external.timers.time1}}');
+        expect(home).toContain('{{external.timers.name1}}');
         expect(home).toContain('"type":"divider"');
+        expect(home).not.toContain('Minuteurs');
         expect(validateBundle(bundle).ok).toBe(true);
     });
 
@@ -246,41 +250,162 @@ describe('echo-cook template', () => {
             kind: 'remote',
             ttl: COOK_TIMER_TTL_MS,
         });
-        // One variable per row: the contract has no repeater, so the page binds
-        // three live rows and the last five rings.
+        // Two variables per card: the contract has no repeater, so the rack
+        // binds three live cards (a time and a name each) and three rings.
         for (const path of [
-            'external.timers.line1',
-            'external.timers.line2',
-            'external.timers.line3',
-            'external.timers.done1',
-            'external.timers.done5',
+            'external.timers.time1',
+            'external.timers.name2',
+            'external.timers.time3',
+            'external.timers.doneTime1',
+            'external.timers.doneName3',
         ]) {
             expect(bundle.vars[path]).toMatchObject({
                 kind: 'remote',
                 ttl: COOK_TIMER_TTL_MS,
             });
         }
-        expect(bundle.vars['external.timers.done6']).toBeUndefined();
+        expect(bundle.vars['external.timers.doneTime4']).toBeUndefined();
         expect(bundle.vars['external.cook.title']).toMatchObject({
             kind: 'remote',
             ttl: COOK_SESSION_TTL_MS,
         });
     });
 
-    it('binds one variable per timer row, live first and then what rang', () => {
+    it('opens the home page with a rack of six timer cards', () => {
         const bundle = renderCookBundle({ recipes: [RECIPE] });
-        const json = JSON.stringify(pageOf(bundle, COOK_PAGES.timers));
+        const home = pageOf(bundle, COOK_PAGES.home);
+        const json = JSON.stringify(home);
 
-        for (const row of ['line1', 'line2', 'line3', 'done1', 'done2']) {
+        // Twelve bindings: each card is a time over a name.
+        for (const row of ['time1', 'time2', 'time3', 'name1', 'name2', 'name3']) {
             expect(json).toContain(`{{external.timers.${row}}}`);
         }
-        // No multi-line blob: a row that is not there resolves to an empty
-        // string, so the buttons under the list never move.
+        for (const row of [
+            'doneTime1',
+            'doneTime2',
+            'doneTime3',
+            'doneName1',
+            'doneName2',
+            'doneName3',
+        ]) {
+            expect(json).toContain(`{{external.timers.${row}}}`);
+        }
         expect(json).not.toContain('{{external.timers.lines}}');
-        // The finished rows are history: muted, and smaller than the live ones.
-        expect(json).toContain('"color":"theme.muted"');
-        expect(json.split('{{external.timers.done1}}')).toHaveLength(2);
+
+        // The band is one column of two rows of three surface cards, and it is
+        // the first thing on the page so the eye finds it in the same place on
+        // every page. The air between the two rows is the band's own `gap`; the
+        // air above and below the band is its `padY` -- the widget style has no
+        // margin, so a section spaces itself with padding or with a gap.
+        expect((home.root.style ?? {}).gap).toBe(12);
+        const band = home.root.children[0] as any;
+        expect(band.children).toHaveLength(2);
+        const live = band.children[0] as any;
+        const rings = band.children[1] as any;
+        expect(band.type).toBe('col');
+        expect(band.style.flex).toBe('column');
+        expect(band.style.w).toBe('100%');
+        expect(band.style.gap).toBe(12);
+        expect(band.style.padY).toBe(12);
+        for (const row of [live, rings]) {
+            expect(row.style.flex).toBe('row');
+            expect(row.style.w).toBe('100%');
+            expect(row.style.gap).toBe(12);
+            expect(row.children).toHaveLength(3);
+            for (const card of row.children) {
+                // The card is a column sized by its row (grow), not by a width.
+                expect(card.type).toBe('col');
+                expect(card.style.flex).toBe('column');
+                expect(card.style.grow).toBe(1);
+                expect(card.style.bg).toBe('theme.surface');
+                expect(card.style.radius).toBe(16);
+                expect(card.style.pad).toBe(12);
+                expect(card.style.gap).toBe(4);
+                expect(card.children).toHaveLength(2);
+                expect(card.children[0].type).toBe('text');
+                expect(card.children[1].type).toBe('text');
+                expect(card.children[0].style.size).toBe(28);
+                expect(card.children[1].style.size).toBe(16);
+                expect(card.children[0].style.align).toBe('center');
+                expect(card.children[1].style.align).toBe('center');
+                expect(card.children[0].style.w).toBe('100%');
+                expect(card.children[1].style.w).toBe('100%');
+            }
+        }
+        // A ring is history: dark red on both lines.
+        for (const card of rings.children) {
+            expect(card.children[0].style.color).toBe('#9E2A2A');
+            expect(card.children[1].style.color).toBe('#9E2A2A');
+        }
+        // The live cards are normal text with muted names.
+        expect((live.children[0] as any).children[0].style.color).toBeUndefined();
+        expect((live.children[0] as any).children[1].style.color).toBe('theme.muted');
         expect(validateBundle(bundle).ok).toBe(true);
+    });
+
+    it('gives every page the same vertical rhythm between its sections', () => {
+        // A page root compiles as a column, so `data-gap` on the section is what
+        // holds its sections apart. Every page carries it, the aux panel too.
+        const bundle = renderCookBundle({
+            recipes: [RECIPE],
+            active: RECIPE,
+            stepIndex: 1,
+            recap: RECAP,
+            probe: true,
+        });
+        for (const page of bundle.pages) {
+            expect((page.root.style ?? {}).gap).toBe(12);
+        }
+    });
+
+    it('keeps the rack on home, steps and the recap, and off the library', () => {
+        const bundle = renderCookBundle({
+            recipes: [RECIPE],
+            active: RECIPE,
+            recap: RECAP,
+        });
+
+        for (const id of [
+            COOK_PAGES.home,
+            stepPageId(0),
+            stepPageId(3),
+            COOK_PAGES.finished,
+        ]) {
+            expect(JSON.stringify(pageOf(bundle, id))).toContain(
+                '{{external.timers.time1}}'
+            );
+        }
+        for (const id of [
+            COOK_PAGES.recipes,
+            COOK_PAGES.ingredients,
+            COOK_PAGES.auxIdle,
+            COOK_PAGES.auxDone,
+        ]) {
+            expect(JSON.stringify(pageOf(bundle, id))).not.toContain(
+                '{{external.timers.time1}}'
+            );
+        }
+        // The 3.5" panel keeps the one-line summary: 320 px has no room for a
+        // rack, and the room only needs "what is counting down".
+        expect(JSON.stringify(pageOf(bundle, COOK_PAGES.auxIdle))).toContain(
+            '{{external.timers.summary}}'
+        );
+        expect(validateBundle(bundle).ok).toBe(true);
+    });
+
+    it('leaves the timers to voice: no timer button, no cancellation', () => {
+        const bundle = renderCookBundle({
+            recipes: [RECIPE],
+            active: RECIPE,
+            recap: RECAP,
+        });
+        const json = JSON.stringify(bundle.pages);
+
+        expect(json).not.toContain('cook.cancelTimer');
+        expect(json).not.toContain('Tout annuler');
+        expect(json).not.toContain('+ 5 min');
+        // A step that names a duration still starts a timer on a tap.
+        expect(json).toContain('"action":"cook.timer"');
     });
 
     it('gives every container an explicit width', () => {
@@ -297,7 +422,9 @@ describe('echo-cook template', () => {
         const missing: string[] = [];
         const walk = (node: any, depth: number) => {
             if (depth > 0 && ['row', 'col', 'scroll', 'list'].includes(node.type)) {
-                if (node.style?.w !== '100%') {
+                // A timer card is sized by its row's flex-grow: there is no
+                // percentage it could honestly own.
+                if (node.style?.grow !== 1 && node.style?.w !== '100%') {
                     missing.push(`${node.type} without data-w`);
                 }
             }

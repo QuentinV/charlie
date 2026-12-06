@@ -2,8 +2,8 @@
  * The Echo-Cook page set — `echo-cook/1`.
  *
  * The device renders whatever bundle Charlie publishes for it, so this module
- * is the whole kitchen UI: a home screen with the live timers, the household
- * recipe library, one page per cooking step on the 10.1" panel, the ingredient
+ * is the whole kitchen UI: a home screen, a rack of six timer cards on every
+ * main page but the library, one page per cooking step on the 10.1" panel, the
  * list on the 3.5" panel, and a recap once the dish is done.
  *
  * Why the bundle is **generated per publish** instead of being one static
@@ -40,7 +40,7 @@ export const COOK_MAX_RECIPES = 12;
 
 /**
  * Step pages baked into the bundle. The contract allows 32 pages and the
- * template owns seven fixed ones, so 24 leaves room and keeps a long recipe
+ * template owns six fixed ones, so 24 leaves room and keeps a long recipe
  * reachable through the merged tail (`splitSteps`).
  */
 export const COOK_MAX_STEPS = 24;
@@ -57,17 +57,36 @@ export const COOK_TIMER_TTL_MS = 1000;
 export const COOK_SESSION_TTL_MS = 5000;
 
 /**
- * Timer rows the `timers` page binds. Live ones first, then what already rang:
- * five finished rows at 16 px fit under the live ones on the 800x1280 panel
- * with the buttons still reachable, and a cook glancing at the screen after a
- * ring finds "Pates - fini 12:34" without asking.
+ * Timer cards the rack binds: three live ones over the last three rings, in two
+ * rows of three.
  *
- * Mirrored in `echo/ui/vars.ts` (which resolves them): the template cannot
- * import it without closing an import cycle (`cook/session.ts` already imports
- * this file), so `vars.test.ts` asserts the two sets of paths match exactly.
+ * Six cards is what the 800x1280 panel can show above the cooking content while
+ * every card still reads at a glance. A ring stays in dark red until a newer
+ * ring takes its slot, so "which timer just went off?" needs no page of its own.
+ *
+ * Mirrored in `echo/ui/vars.ts` (which resolves each time and name): the
+ * template cannot import it without closing an import cycle (`cook/session.ts`
+ * already imports this file), so `vars.test.ts` asserts the two sets of paths
+ * match exactly.
  */
 const TIMER_LIVE_ROWS = 3;
-const TIMER_DONE_ROWS = 5;
+const TIMER_DONE_ROWS = 3;
+
+/** The dark red of a ring: a finished timer is history, not a warning. */
+const TIMER_DONE_COLOR = '#9E2A2A';
+
+/**
+ * Vertical air, in the only two units the widget style has.
+ *
+ * The contract carries `gap` (between a container's children) and `padY`
+ * (inside a container's own box) but no `margin`, so a page that wants air
+ * between its sections asks its root for a `gap` — a page root is a column —
+ * and the band, which wants air above and below itself as one block, asks for
+ * `padY` and a `gap` between its two rows.
+ */
+const COOK_SECTION_GAP = 12;
+const COOK_BAND_GAP = 12;
+const COOK_BAND_PAD_Y = 12;
 
 /** Warm kitchen palette; `radius` is a number, so it resolves to pixels. */
 export const COOK_THEME: UiTheme = {
@@ -83,7 +102,6 @@ export const COOK_THEME: UiTheme = {
 export const COOK_PAGES = {
     home: 'home',
     recipes: 'recipes',
-    timers: 'timers',
     finished: 'finished',
     ingredients: 'ingredients',
     auxIdle: 'aux-idle',
@@ -164,10 +182,17 @@ function onTap(...actions: string[]): string {
     return `data-on-tap="${escapeHtml(actions.join(';'))}"`;
 }
 
-/** One `<section data-page>`; `targets` is `main`, `aux` or `main,aux`. */
+/**
+ * One `<section data-page>`; `targets` is `main`, `aux` or `main,aux`.
+ *
+ * The root compiles as a column, so `data-gap` on it is the vertical rhythm of
+ * the whole page: every section keeps `COOK_SECTION_GAP` of air from its
+ * neighbour. No `data-pad*` is declared on purpose — a root that declares no
+ * padding gets the device's own edge margin, which declaring one would replace.
+ */
 function page(id: string, targets: string, title: string, body: string): string {
     const heading = `data-title="${escapeHtml(title)}"`;
-    return `<section data-page="${id}" data-targets="${targets}" ${heading}>${body}</section>`;
+    return `<section data-page="${id}" data-targets="${targets}" ${heading} data-gap="${COOK_SECTION_GAP}">${body}</section>`;
 }
 
 /** A text widget with the attributes a page needs (size, colour, weight). */
@@ -191,10 +216,10 @@ function rule(): string {
  * Declaring them explicitly is what sets their ttl: the timers must tick, the
  * session title/progress only changes when a page is published behind it.
  *
- * The timer rows are one variable each (`line1..3` for the live ones,
- * `done1..5` for the last rings) because the contract has no repeater widget:
- * a row that does not exist resolves to an empty string, and an empty span
- * draws nothing. The counts are mirrored in `echo/ui/vars.ts`, which produces
+ * A card carries two variables (a time over a name) because the contract has no
+ * repeater widget, and an unused slot still resolves its time (`00:00:00`) so
+ * the rack never reflows between publishes. The paths are mirrored in
+ * `echo/ui/vars.ts`, which produces
  * exactly these paths — `vars.test.ts` asserts the two never drift.
  */
 function varMeta(): string {
@@ -205,10 +230,12 @@ function varMeta(): string {
         declare('external.timers.count', COOK_TIMER_TTL_MS),
     ];
     for (let i = 0; i < TIMER_LIVE_ROWS; i += 1) {
-        timerVars.push(declare(`external.timers.line${i + 1}`, COOK_TIMER_TTL_MS));
+        timerVars.push(declare(`external.timers.time${i + 1}`, COOK_TIMER_TTL_MS));
+        timerVars.push(declare(`external.timers.name${i + 1}`, COOK_TIMER_TTL_MS));
     }
     for (let i = 0; i < TIMER_DONE_ROWS; i += 1) {
-        timerVars.push(declare(`external.timers.done${i + 1}`, COOK_TIMER_TTL_MS));
+        timerVars.push(declare(`external.timers.doneTime${i + 1}`, COOK_TIMER_TTL_MS));
+        timerVars.push(declare(`external.timers.doneName${i + 1}`, COOK_TIMER_TTL_MS));
     }
     return [
         ...timerVars,
@@ -272,67 +299,48 @@ function recipesPage(recipes: CookRecipeCard[]): string {
 }
 
 /**
- * Active timers: the live list, what already rang, two quick starts and
- * cancellation.
+ * One timer card: the time over the name, both centred.
  *
- * Every row is its own variable and an absent row is an empty string, so the
- * page never reflows with the number of timers — the `+5`/`+10` buttons stay
- * where the finger remembers them. The finished rows are muted on purpose: they
- * are history, not something to act on, and the *last* one is the answer to
- * "which timer just went off?" once the sentence has been heard and forgotten.
+ * A slot always prints a time (`00:00:00` when unused, from the resolver), so
+ * the rack never moves a card when a timer starts or rings. A ring is dark red:
+ * its countdown is over, and what the cook has to recognise is which timer it
+ * was — the name and what it was set for say that.
  */
-function timersPage(): string {
-    const liveRows = Array.from(
-        { length: TIMER_LIVE_ROWS },
-        (_unused, index) =>
-            `<span data-size="24" data-w="100%">{{external.timers.line${index + 1}}}</span>`
-    ).join('');
-    const doneRows = Array.from(
-        { length: TIMER_DONE_ROWS },
-        (_unused, index) =>
-            `<span data-size="16" data-color="theme.muted" data-w="100%">{{external.timers.done${
-                index + 1
-            }}}</span>`
-    ).join('');
+function timerCard(kind: 'live' | 'done', index: number): string {
+    const slot = index + 1;
+    const timePath = `external.timers.${kind === 'done' ? 'doneTime' : 'time'}${slot}`;
+    const namePath = `external.timers.${kind === 'done' ? 'doneName' : 'name'}${slot}`;
+    const timeColor = kind === 'done' ? ` data-color="${TIMER_DONE_COLOR}"` : '';
+    const nameColor = kind === 'done' ? TIMER_DONE_COLOR : 'theme.muted';
+    return [
+        '<div data-grow="1" data-flex="column" data-gap="4" data-pad="12"',
+        ' data-bg="theme.surface" data-radius="16">',
+        `<span data-size="28" data-w="100%" data-align="center"${timeColor}>{{${timePath}}}</span>`,
+        `<span data-size="16" data-w="100%" data-align="center" data-color="${nameColor}">{{${namePath}}}</span>`,
+        '</div>',
+    ].join('');
+}
 
-    return page(
-        COOK_PAGES.timers,
-        'main',
-        'Minuteurs',
-        [
-            '<h2>Minuteurs</h2>',
-            // A fixed-height block: the rows never move, whatever rang or not.
-            `<div data-w="100%" data-gap="8">${liveRows}</div>`,
-            rule(),
-            `<div data-w="100%" data-gap="4">${doneRows}</div>`,
-            '<div data-w="100%" data-grow="1"></div>',
-            '<div data-w="100%" data-flex="row" data-gap="12">',
-            button(
-                '+ 5 min',
-                'data-grow="1" data-size="20" data-pad="24" data-bg="theme.surface"',
-                callAction('cook.timer', { ms: 300000, label: '5 min' })
-            ),
-            button(
-                '+ 10 min',
-                'data-grow="1" data-size="20" data-pad="24" data-bg="theme.surface"',
-                callAction('cook.timer', { ms: 600000, label: '10 min' })
-            ),
-            '</div>',
-            '<div data-w="100%" data-flex="row" data-gap="12">',
-            button(
-                'Annuler le prochain',
-                'data-grow="1" data-size="16" data-pad="24" data-bg="theme.surface"',
-                callAction('cook.cancelTimer', { slot: 0 })
-            ),
-            button(
-                'Tout annuler',
-                'data-grow="1" data-size="16" data-pad="24" data-bg="theme.surface"',
-                callAction('cook.cancelTimer', { slot: -1 })
-            ),
-            '</div>',
-            button('Retour', 'data-w="100%" data-size="20" data-pad="18"', 'back'),
-        ].join('')
-    );
+/**
+ * The rack of six timer cards that rides on the kitchen pages.
+ *
+ * Live timers first, then what already rang, three per row. It opens `home`,
+ * every step page and `finished`, so the eye always finds it in the same place;
+ * it is not on `recipes`, which is the library, not the kitchen. Control is by
+ * voice — there is no button here, and no page of its own.
+ */
+function timerBand(): string {
+    const row = (kind: 'live' | 'done', count: number): string =>
+        `<div data-w="100%" data-flex="row" data-gap="${COOK_BAND_GAP}">${Array.from(
+            { length: count },
+            (_unused, index) => timerCard(kind, index)
+        ).join('')}</div>`;
+    return [
+        `<div data-w="100%" data-flex="column" data-gap="${COOK_BAND_GAP}" data-pad-y="${COOK_BAND_PAD_Y}">`,
+        row('live', TIMER_LIVE_ROWS),
+        row('done', TIMER_DONE_ROWS),
+        '</div>',
+    ].join('');
 }
 
 /**
@@ -373,7 +381,7 @@ function probePage(): string {
 }
 
 /**
- * Home: what is cooking, the live timers, and the way in.
+ * Home: the timer cards, what is cooking, and the way in.
  *
  * No clock and no "Echo-Cook" title: the 10.1" panel has a sticky header on its
  * top layer (`echo_screen_header.cpp`) with the clock, Charlie's state and the
@@ -394,23 +402,15 @@ function homePage(hasRecap: boolean): string {
         'main',
         'Cuisine',
         [
+            timerBand(),
             '<span data-size="20" data-color="theme.muted">Recette en cours</span>',
             '<h2 data-w="100%">{{external.cook.title}}</h2>',
             '<span data-size="16" data-color="theme.muted">{{external.cook.progress}}</span>',
-            '<div data-w="100%" data-flex="row" data-gap="12" data-valign="middle">',
-            '<span data-size="16" data-color="theme.muted">Minuteurs</span>',
-            '<span data-grow="1" data-align="right" data-size="16">{{external.timers.summary}}</span>',
-            '</div>',
             rule(),
             button(
                 'Choisir une recette',
                 'data-w="100%" data-size="28" data-pad="24"',
                 `navigate:${COOK_PAGES.recipes}`
-            ),
-            button(
-                'Minuteurs',
-                'data-w="100%" data-size="20" data-pad="20" data-bg="theme.surface"',
-                `navigate:${COOK_PAGES.timers}`
             ),
             resume,
         ].join('')
@@ -564,6 +564,7 @@ function stepPage(recipe: CookRecipeDetail, steps: string[], index: number): str
         'main',
         `Etape ${index + 1}`,
         [
+            timerBand(),
             '<div data-w="100%" data-flex="row" data-gap="12" data-valign="middle">',
             `<span data-size="20" data-color="theme.accent">Etape ${index + 1}/${total}</span>`,
             `<span data-grow="1" data-align="right" data-size="16" data-color="theme.muted">${bake(
@@ -577,10 +578,6 @@ function stepPage(recipe: CookRecipeDetail, steps: string[], index: number): str
             nextLine,
             '</div>',
             timerButton,
-            '<div data-w="100%" data-flex="row" data-gap="12" data-valign="middle">',
-            '<span data-size="16" data-color="theme.muted">Minuteurs</span>',
-            '<span data-grow="1" data-align="right" data-size="16">{{external.timers.summary}}</span>',
-            '</div>',
             '<div data-w="100%" data-flex="row" data-gap="12">',
             previous,
             forward,
@@ -652,6 +649,7 @@ function finishedPage(recap: CookRecap): string {
         'main',
         'Recap',
         [
+            timerBand(),
             '<h1>Bon appetit !</h1>',
             `<span data-size="20" data-w="100%">${bake(recap.title, 60)}</span>`,
             `<span data-size="16" data-color="theme.muted">Termine en ${bake(
@@ -700,7 +698,6 @@ export function renderCookBundle(input: CookTemplateInput = {}): UiBundle {
     const sections: string[] = [
         homePage(!!recap),
         recipesPage(recipes),
-        timersPage(),
         auxIdlePage(),
     ];
     if (cooking) {

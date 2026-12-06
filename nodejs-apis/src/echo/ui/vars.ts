@@ -1,10 +1,5 @@
 import { shortDuration } from '../../skills/cook/steps';
-import {
-    FinishedTimer,
-    lastFinishedTimers,
-    listTimers,
-    TIMER_HISTORY,
-} from '../../skills/timers/service';
+import { lastFinishedTimers, listTimers } from '../../skills/timers/service';
 import { getSession } from '../cook/session';
 import { loadDevice, resolveDeviceProperty } from '../screensUpdates';
 
@@ -50,7 +45,7 @@ function clipValue(value: string): string {
 }
 
 /**
- * Live timer rows the timers page prints (`external.timers.line1..3`).
+ * Timer cards the rack prints: three live ones, then the last three rings.
  *
  * Kept in step with the page itself by the cross-check in `vars.test.ts` — the
  * template cannot import this file (`cook/session.ts` imports the template, so
@@ -58,6 +53,7 @@ function clipValue(value: string): string {
  * here are exactly the ones the bundle declares.
  */
 const TIMER_LIVE_ROWS = 3;
+const TIMER_DONE_ROWS = 3;
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
 
@@ -73,38 +69,36 @@ export function clockOf(remainingMs: number): string {
 }
 
 /**
- * `12:34` — the wall clock of a ring, in the brain's local time.
+ * `00:04:32` — a countdown, or the duration a timer was set for, as a card
+ * prints it.
  *
- * Hand-rolled rather than `toLocaleTimeString`: the panel wants a fixed
- * `HH:MM` whatever the locale, and a test must not depend on the CI machine's
- * ICU data.
+ * Every card of the rack prints a time, unused slots included, so the digits
+ * never shift width between publishes; hours are padded for the same reason.
  */
-export function clockTime(at: number): string {
-    const date = new Date(at);
-    return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-/** A finished timer as one row: `Pates - fini 12:34`, or its delay unnamed. */
-function finishedLine(timer: FinishedTimer): string {
-    const name = timer.label || `Minuteur ${shortDuration(timer.durationMs)}`;
-    return `${name} - fini ${clockTime(timer.firedAt)}`;
+export function clockHms(remainingMs: number): string {
+    const total = Math.max(0, Math.round(Number(remainingMs) / 1000));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`;
 }
 
 /**
  * The `external.timers.*` values.
  *
- * The device has no repeater widget and cannot iterate a list, so every row the
- * panel prints is its own variable — `line1..3` for the live timers and
- * `done1..5` for the last rings — and a row that does not exist is the empty
- * string (an empty span draws nothing). Values are plain text on purpose:
- * formatting is free here, the panel does no arithmetic.
+ * The device has no repeater widget and cannot iterate a list, so each timer
+ * card is two variables of its own, a time over a name, and a slot that is not
+ * in use still resolves its time (`00:00:00`) so the rack never reflows.
+ * Values are plain text on purpose: formatting is free here, the panel does no
+ * arithmetic.
  *
- * `summary` is one line for the strips on the home and step pages, and it only
- * ever carries **live** timers: a finished one has nothing left to count down.
+ * `summary` is the one-line form the 3.5" panel shows, and it only ever carries
+ * **live** timers: a finished one has nothing left to count down. A finished
+ * card shows what the timer was set for, not what is left of it.
  */
 export function timerValues(): Record<string, string> {
     const live = listTimers();
-    const done = lastFinishedTimers().slice(0, TIMER_HISTORY);
+    const done = lastFinishedTimers().slice(0, TIMER_DONE_ROWS);
 
     const liveTexts = live
         .slice(0, TIMER_LIVE_ROWS)
@@ -115,17 +109,26 @@ export function timerValues(): Record<string, string> {
         'external.timers.count': String(live.length),
     };
 
-    // With nothing live and nothing finished the page would be blank: say so
-    // once, in the first live row.
-    const rows = [...liveTexts];
-    if (rows.length === 0 && done.length === 0) rows.push('Aucun minuteur');
     for (let i = 0; i < TIMER_LIVE_ROWS; i += 1) {
-        values[`external.timers.line${i + 1}`] = clipValue(rows[i] ?? '');
+        const timer = live[i];
+        values[`external.timers.time${i + 1}`] = clockHms(timer ? timer.remainingMs : 0);
+        // With nothing live and nothing rung the rack would be six blank cards:
+        // say so once, in the first one, where the cook looks first.
+        const hint = i === 0 && !timer && done.length === 0;
+        values[`external.timers.name${i + 1}`] = clipValue(
+            hint ? 'Aucun minuteur' : timer ? timer.label || 'Minuteur' : ''
+        );
     }
 
-    for (let i = 0; i < TIMER_HISTORY; i += 1) {
+    for (let i = 0; i < TIMER_DONE_ROWS; i += 1) {
         const timer = done[i];
-        values[`external.timers.done${i + 1}`] = timer ? clipValue(finishedLine(timer)) : '';
+        // The countdown is over: the card shows what the timer was set for,
+        // until a newer ring takes the slot.
+        const name = timer
+            ? timer.label || `Minuteur ${shortDuration(timer.durationMs)}`
+            : '';
+        values[`external.timers.doneTime${i + 1}`] = clockHms(timer ? timer.durationMs : 0);
+        values[`external.timers.doneName${i + 1}`] = clipValue(name);
     }
 
     return values;
@@ -200,8 +203,8 @@ export async function resolveVars(
         Boolean
     );
 
-    // Built once per batch: a page binds three timer paths and two cook paths,
-    // and listing the timers five times per request would be wasteful.
+    // Built once per batch: a page binds fourteen timer paths and two cook
+    // paths, and listing the timers once per request is cheap.
     let timers: Record<string, string> | undefined;
     let cook: Record<string, string> | undefined;
 

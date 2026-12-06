@@ -23,7 +23,7 @@ Import("env")
 
 # Offset of the "model" partition (data subtype 0x40) in partitions.csv.
 MODEL_OFFSET = "0x810000"
-MODEL_FILE = os.path.join(env.subst("$PROJECT_DIR"), "hey_jarvis.tflite")
+MODEL_FILE = os.path.join(env.subst("$PROJECT_DIR"), "hey_charlie.tflite")
 
 if not os.path.isfile(MODEL_FILE):
     print("warning: wake-word model not found: %s" % MODEL_FILE)

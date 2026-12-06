@@ -1,5 +1,5 @@
 import { loadDevice, resolveDeviceProperty } from '../screensUpdates';
-import { clockOf, parseDeviceVarPath, resolveVars, timerValues } from './vars';
+import { clockHms, clockOf, parseDeviceVarPath, resolveVars, timerValues } from './vars';
 import { openSession, resetCookForTest } from '../cook/session';
 import { renderCookBundle } from './templates/cook';
 
@@ -11,7 +11,6 @@ jest.mock('../screensUpdates', () => ({
 jest.mock('../../skills/timers/service', () => ({
     listTimers: jest.fn(() => []),
     lastFinishedTimers: jest.fn(() => []),
-    TIMER_HISTORY: 5,
 }));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -109,13 +108,19 @@ describe('timer and cook variables', () => {
         resetCookForTest();
     });
 
-    it('formats a countdown the way the panel prints it', () => {
+    it('formats a countdown as a fixed HH:MM:SS card', () => {
+        expect(clockHms(272000)).toBe('00:04:32');
+        expect(clockHms(0)).toBe('00:00:00');
+        expect(clockHms(3723000)).toBe('01:02:03');
+        // A countdown never prints below zero, whatever the clock did.
+        expect(clockHms(-4000)).toBe('00:00:00');
+
+        // The one-line form of the 3.5" panel stays as short as it can.
         expect(clockOf(272000)).toBe('4:32');
-        expect(clockOf(0)).toBe('0:00');
         expect(clockOf(3723000)).toBe('1:02:03');
     });
 
-    it('prints the live timers as ready-to-use text', async () => {
+    it('prints the live cards, a time over a name', async () => {
         timers.mockReturnValue([
             { id: '1', label: 'Pates', remainingMs: 272000 },
             { id: '2', remainingMs: 3723000 },
@@ -123,63 +128,77 @@ describe('timer and cook variables', () => {
 
         const result = await resolveVars([
             'external.timers.summary',
-            'external.timers.line1',
-            'external.timers.line2',
+            'external.timers.time1',
+            'external.timers.name1',
+            'external.timers.time2',
+            'external.timers.name2',
             'external.timers.count',
         ]);
         expect(result.values['external.timers.summary']).toBe(
             'Pates 4:32 · Minuteur 1:02:03'
         );
-        expect(result.values['external.timers.line1']).toBe('Pates 4:32');
-        expect(result.values['external.timers.line2']).toBe('Minuteur 1:02:03');
+        expect(result.values['external.timers.time1']).toBe('00:04:32');
+        expect(result.values['external.timers.name1']).toBe('Pates');
+        expect(result.values['external.timers.time2']).toBe('01:02:03');
+        // An unnamed live timer is named "Minuteur": the card has no other name.
+        expect(result.values['external.timers.name2']).toBe('Minuteur');
         expect(result.values['external.timers.count']).toBe('2');
     });
 
-    it('binds one row per timer, and a missing row is empty', async () => {
+    it('keeps every card of the rack printed, unused slots included', async () => {
         timers.mockReturnValue([{ id: '1', label: 'Pates', remainingMs: 272000 }] as any[]);
 
         const result = await resolveVars([
-            'external.timers.line1',
-            'external.timers.line2',
-            'external.timers.line3',
-            'external.timers.done1',
+            'external.timers.time1',
+            'external.timers.name1',
+            'external.timers.time2',
+            'external.timers.name2',
+            'external.timers.time3',
+            'external.timers.doneTime1',
+            'external.timers.doneName1',
         ]);
-        expect(result.values['external.timers.line1']).toBe('Pates 4:32');
-        // An absent row is the empty string: an empty span draws nothing, and
-        // the page keeps its shape whatever the number of timers.
-        expect(result.values['external.timers.line2']).toBe('');
-        expect(result.values['external.timers.line3']).toBe('');
-        expect(result.values['external.timers.done1']).toBe('');
+        expect(result.values['external.timers.time1']).toBe('00:04:32');
+        expect(result.values['external.timers.name1']).toBe('Pates');
+        // An unused slot still prints a time, so the rack never reflows, but its
+        // name is empty and the card draws nothing but "00:00:00".
+        expect(result.values['external.timers.time2']).toBe('00:00:00');
+        expect(result.values['external.timers.name2']).toBe('');
+        expect(result.values['external.timers.time3']).toBe('00:00:00');
+        expect(result.values['external.timers.doneTime1']).toBe('00:00:00');
+        expect(result.values['external.timers.doneName1']).toBe('');
     });
 
-    it('says so when nothing is cooking and nothing rang', async () => {
+    it('says so once when nothing is cooking and nothing rang', async () => {
         const result = await resolveVars([
-            'external.timers.line1',
+            'external.timers.name1',
+            'external.timers.time1',
             'external.timers.summary',
         ]);
-        expect(result.values['external.timers.line1']).toBe('Aucun minuteur');
-        // The strips on the home and step pages only ever carry live timers.
+        expect(result.values['external.timers.name1']).toBe('Aucun minuteur');
+        expect(result.values['external.timers.time1']).toBe('00:00:00');
+        // The one-line form of the 3.5" panel only ever carries live timers.
         expect(result.values['external.timers.summary']).toBe('');
     });
 
-    it('prints what rang under the live timers, most recent first', async () => {
-        const firedAt = new Date(2026, 0, 1, 12, 34).getTime();
+    it('prints what rang, most recent first, as what it was set for', async () => {
         finished.mockReturnValue([
-            { label: 'Pates', durationMs: 600000, firedAt },
-            { durationMs: 90000, firedAt: firedAt - 60000 },
+            { label: 'Pates', durationMs: 600000, firedAt: Date.now() },
+            { durationMs: 90000, firedAt: Date.now() - 60000 },
         ]);
 
         const result = await resolveVars([
-            'external.timers.done1',
-            'external.timers.done2',
-            'external.timers.done3',
+            'external.timers.doneTime1',
+            'external.timers.doneName1',
+            'external.timers.doneTime2',
+            'external.timers.doneName2',
+            'external.timers.doneTime3',
         ]);
-        expect(result.values['external.timers.done1']).toBe('Pates - fini 12:34');
-        // An unnamed timer is named after its delay: the ring had nothing else.
-        expect(result.values['external.timers.done2']).toBe(
-            'Minuteur 1 min - fini 12:33'
-        );
-        expect(result.values['external.timers.done3']).toBe('');
+        expect(result.values['external.timers.doneTime1']).toBe('00:10:00');
+        expect(result.values['external.timers.doneName1']).toBe('Pates');
+        // An unnamed ring is named after its delay: the card had nothing else.
+        expect(result.values['external.timers.doneTime2']).toBe('00:01:30');
+        expect(result.values['external.timers.doneName2']).toBe('Minuteur 1 min');
+        expect(result.values['external.timers.doneTime3']).toBe('00:00:00');
     });
 
     it('resolves exactly the timer rows the cook page declares', async () => {

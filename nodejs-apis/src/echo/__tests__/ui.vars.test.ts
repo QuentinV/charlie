@@ -32,12 +32,12 @@ const getVars = (query: any) =>
 describe('POST /api/echo/:id/ui/vars', () => {
     it('resolves a posted batch (`{paths:[…]}`), whole', async () => {
         const answer = await postVars({
-            paths: ['external.timers.count', 'external.timers.line1'],
+            paths: ['external.timers.count', 'external.timers.name1'],
         });
 
         expect(answer.rev).toBe(0);
         expect(answer.values['external.timers.count']).toBe('0');
-        expect(answer.values['external.timers.line1']).toBe('Aucun minuteur');
+        expect(answer.values['external.timers.name1']).toBe('Aucun minuteur');
         expect(answer.missing).toEqual([]);
         expect(answer.unsupported).toEqual([]);
     });
@@ -61,16 +61,16 @@ describe('POST /api/echo/:id/ui/vars', () => {
 describe('GET /api/echo/:id/ui/vars', () => {
     it('resolves a `?p=a&p=b` list (manual calls, older firmware)', async () => {
         const answer = await getVars({
-            p: ['external.timers.count', 'external.timers.line1'],
+            p: ['external.timers.count', 'external.timers.name1'],
         });
         expect(answer.rev).toBe(0);
         expect(answer.values['external.timers.count']).toBe('0');
-        expect(answer.values['external.timers.line1']).toBe('Aucun minuteur');
+        expect(answer.values['external.timers.name1']).toBe('Aucun minuteur');
     });
 
     it('resolves a `?p=a,b` list', async () => {
         const answer = await getVars({
-            p: 'external.timers.count,external.timers.line1',
+            p: 'external.timers.count,external.timers.name1',
         });
         expect(answer.values['external.timers.count']).toBe('0');
     });

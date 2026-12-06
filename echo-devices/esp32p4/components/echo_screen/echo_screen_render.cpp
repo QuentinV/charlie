@@ -436,7 +436,7 @@ static lv_obj_t *render_node(es_node_t *node, lv_obj_t *parent, es_bundle_t *b,
      * lv_obj_constructor() sets obj->clickable = 1 as well, so every plain
      * container answers the taps that land on it with nothing at all: the indev
      * search finds it, no callback is attached, the event ends there, and the
-     * page never hears about it. That is how the minuteur page's ~700 px
+     * page never hears about it. That is how the old minuteur page's ~700 px
      * data-grow spacer ate a tap on the Retour button: the touch was 220 px off,
      * the spacer was under the finger, and the log stayed empty.
      *
