@@ -5,13 +5,17 @@
     "rooms": "rooms",
     "providers": "providers",
     "plugins": "plugins",
-    "routines": "routines",
+    "automations": "automations",
     "states": "states",
     "musics_playlists": "musics_playlists",
     "activities": "activities",
     "echoSettings": "echo_settings",
+    "echoUi": "echo_ui",
     "settings": "settings",
     "memories": "memories",
     "shoppingLists": "shopping_lists",
-    "haCustomIntegrations": "ha_custom_integrations"
+    "recipes": "recipes",
+    "visionScans": "vision_scans",
+    "haCustomIntegrations": "ha_custom_integrations",
+    "automationEffects": "automation_effects"
 }

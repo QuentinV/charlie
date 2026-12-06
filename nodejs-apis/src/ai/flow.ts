@@ -9,6 +9,7 @@ import * as voiceProfile from './voiceProfile';
 import * as memory from './memory';
 import { expectsFollowUp } from './conversation';
 import { t } from '../tools/actions/langs';
+import { ResolvedSkillContexts, resolveSkillContexts } from '../skills';
 import { v4 as uuid } from 'uuid';
 
 export { expectsFollowUp };
@@ -98,6 +99,11 @@ export interface AskOptions {
     user?: string;
     /** Raw PCM16 (16kHz, mono) audio of the current utterance, if available. */
     audio?: Buffer;
+    /**
+     * Ip of the echo device the utterance came from, when there is one. Carried
+     * so a tool that speaks later (a timer) announces on that echo first.
+     */
+    echoIp?: string;
 }
 
 /**
@@ -202,7 +208,9 @@ export async function ask(
     const isLog = options?.log ?? true;
     const sessionId = options?.sessionId;
     const audio = options?.audio;
-    
+    /** Skill contexts of the turn; empty until resolved below. */
+    let skill: ResolvedSkillContexts = { names: [], prompts: [] };
+
     try {
         // A voice profile registration in progress consumes the next
         // utterance(s): first the name, then the repeated voice sample.
@@ -219,8 +227,15 @@ export async function ask(
 
         const actions: Tools = await getActions();
 
+        // Skill contexts (a dish in progress, a music session…)
+        skill = await resolveSkillContexts({
+            echoIp: options?.echoIp,
+            user: options?.user,
+            sessionId,
+        }).catch(() => ({ names: [], prompts: [] }));
+
         // First NLU for quick win
-        const res = findIntent(text);
+        const res = findIntent(text, { contexts: skill.names });
 
         isLog && log('nlu', 'Find intent', { context: { text }, data: res });
         if (res?.name && actions[res.name]) {
@@ -235,9 +250,15 @@ export async function ask(
                 user: options?.user,
                 sessionId,
                 memory: memory.conversationMemory(sessionId),
+                echoIp: options?.echoIp,
             };
             const response = await actions[resolved.name].exec(
-                { ...resolved, user: options?.user, sessionId },
+                {
+                    ...resolved,
+                    user: options?.user,
+                    sessionId,
+                    echoIp: options?.echoIp,
+                },
                 ctx
             );
 
@@ -281,9 +302,12 @@ export async function ask(
                 user: options?.user,
                 sessionId,
             });
+            
+            const blocks = [memory.renderMemory(view), ...skill.prompts];
             return await chat(sessionId ?? uuid(), text, undefined, {
                 user: options?.user,
-                memory: memory.renderMemory(view),
+                memory: blocks.filter(Boolean).join('\n'),
+                echoIp: options?.echoIp,
             });
         } catch (e) {
             throw e;

@@ -2,7 +2,7 @@
 
 A self-hosted, privacy-first home assistant with full offline capability through local NLU, ASR, and TTS models.
 
-More advanced SMART features are available through possibility for MCP with Mistral AI support.
+More advanced SMART features are available through possibility with MCP.
 
 ---
 
@@ -12,6 +12,7 @@ More advanced SMART features are available through possibility for MCP with Mist
 - 🌍 **Multilingual** — NLU is configured for French by default; other languages are supported via a `.yml` config file. ASR (Qwen) also supports multiple languages, configurable in `docker-compose.yml`
 - 🔊 **Voice synthesis** — TTS via Piper (French voices included); alternative voices can be sourced from the piper online voices
 - 📡 **Echo device support** — Any device capable of streaming PCM16 audio over WebSocket is compatible
+- 📷 **Live cameras** — a cheap motion → detector → tracker cascade with rare VLM escalation; cameras are added in the UI (webcam / RTSP / MJPEG / HA) as devices
 
 ---
 
@@ -79,9 +80,18 @@ A Python/FastAPI service responsible for running AI models and acting as an MCP 
 
 ### 🤖 AI Agent
 
-`llm` service will startup `llama.cpp` server after downloading one of the latest `qwen` model compatible with tool calling.
+The `llm` service starts a `llama.cpp` server in **router mode**: it serves
+several models from one container, loading each one **on demand** (the request
+names it) and keeping it warm — chat and tools (`Qwen3-4B`), background jobs
+such as the shopping list (`Qwen3-1.7B`), image description (`Qwen3-VL-4B` + its
+`mmproj`) and the fast first-look for live cameras (`SmolVLM2-500M-Video`, small
+enough to stay GPU-offloaded even on an old GPU). See [`llm/README.md`](llm/README.md).
 
 The setting `flow.agentic.enabled` needs to be turned on for the flow to be enhanced with agentic fallback in case NLU doesn't get it.
+
+The setting `vision.enabled` (on by default) turns on the **Scan** tab and the document pipeline: photograph a document and Charlie identifies its type (a recipe today, a description for anything else) and extracts a structured result — a scanned recipe is filed in the household library with one tap (or by voice, *« enregistre la recette »*), the tab then links straight to it, and its ingredients reach the shopping list from the recipe itself. Adding a document type is one file in `nodejs-apis/src/vision/modules/`. See [`nodejs-apis/src/vision/README.md`](nodejs-apis/src/vision/README.md).
+
+The **Recettes** tab keeps the household's cooking library: search a recipe by name or ingredient — best-rated first, and a rating needs a few reviews to count — or paste a Marmiton link, and Charlie stores its ingredients, steps, times, servings and stars in the `recipes` collection. *Ajouter aux courses* merges the ingredients with the same fold a spoken request gets, and an imported recipe has exactly the shape of a scanned one, so both tabs draw it with the same component. By voice, *« cherche une recette de poulet basquaise »* announces the best-rated candidates without saving anything, and *« ajoute les ingrédients de la recette au poulet basquaise »* fills the list.
 
 ▶️ Running
 
@@ -117,7 +127,7 @@ for details.
 
 Node.js backend providing:
 
-- **Management** of home (devices, rooms, activities, routines)
+- **Management** of home (devices, rooms, activities, automations)
 - **MCP tools** : tools are defined and send to LLM through prompt, no MCP server created but could me
 - **REST API** — [Swagger docs](http://localhost:9300/api-docs)
 - **Audio listeners** — WebSocket (browser) and UDP (ESP32-S3 / other echo devices)
@@ -131,7 +141,11 @@ To run it locally, create a `.env` file in the `nodejs-apis` folder:
 TTS_HOST=localhost:9301
 DB_HOST=localhost:27017
 STT_HOST=localhost:9307
-LLM_HOST=localhost:9308
+LLM_HOST=localhost:9308                 # router serving every model
+LLM_MODEL=qwen3-4b                      # optional: chat + tools (router id)
+LLM_SMALL_TASK_MODEL=qwen3-1.7b         # optional: background jobs
+VISION_MODEL=qwen3vl-4b                 # optional: image descriptions
+VISION_FAST_MODEL=smolvlm-500m          # optional: fast camera-event VLM (live vision)
 
 SUBNET_IP=192.168.1                     # optional
 
@@ -184,6 +198,11 @@ How it works:
 - every `/api/*` request requires `Authorization: Bearer chk_…`, except:
   `auth/status`, `auth/login`, `auth/setup`, the Swagger page (`/api-docs`) and
   the echo firmware download.
+- internal services (e.g. `vision-feed`) authenticate with a **service token**
+  the brain mints at boot and writes to `nodejs-apis/.private/vision-feed.token`
+  (mode 0600, gitignored); the service reads that file — no token to create by
+  hand. Only the token's hash is stored, and it appears in Settings → Security as
+  `vision-feed`.
 - the browser chat socket `/ws/chat` authenticates with `?token=chk_…`
   (browsers cannot set headers on a WebSocket).
 - `POST /api/auth/password` changes the password and signs out every other
@@ -221,6 +240,46 @@ docker compose up tts --build
 
 Available endpoint: `POST http://localhost:9301/tts { "text": "Salut !" }`
 
+## 📷 Live Cameras (vision-feed)
+
+A second, **live** vision path (alongside the document scanner): a cascade that
+watches cameras cheaply and only escalates when something worth paying for
+happens.
+
+```
+frame ─▶ motion gate ─▶ YOLO26n ─▶ IoU tracker ─▶ per-class policy ─▶ VLM (rare)
+```
+
+- **`vision-feed/`** (Python) polls the brain (`GET /api/vision/feeds`) for the
+  cameras that **selected vision modes** and posts the events it detects
+  (`POST /api/vision/events`); it holds no home policy — the brain does.
+- A camera picks its **modes** (Presence, Pet, Entrance, Grocery, Hand gestures)
+  in the device panel — a mode is a preset (classes, dwell, escalation, gestures)
+  and a camera may run several at once. No mode selected = not analysed. The
+  selection resolves to **one per-class policy**, so a camera watching both people
+  and the cat never pays a VLM call for the cat. The selection is a durable device
+  property (`Device.properties.visionModes`, `PUT /api/devices/:id/properties`),
+  never state, and its rows are advertised for **every** camera — an HA one
+  included, whose provider row is shared with all the other HA devices.
+- Cameras are **not tied to Home Assistant**: create a `camera` provider row (one
+  row per camera, in the Providers page) — its `host` is the stream (a URL, or the
+  webcam index) and its settings dialog holds the kind (`webcam`, `rtsp`, `mjpeg`,
+  `ha` — derived for an HA camera — or `echo`) — then add the `camera` device
+  under it. The panel reads the resolved source back
+  (`GET /api/devices/:id/source`) and, when it resolves to nothing, names what is
+  missing (no source type, no stream URL, no entity…) instead of showing dashes.
+- Events fire the ordinary **automations** (a `VISION` trigger, matchable by
+  camera, mode, kind or class); an escalated
+  event stores one keyframe (rotated, no video) and is described by the fast
+  `smolvlm-500m` first, the heavy Qwen3-VL only on a weak answer.
+- The agent can look on demand through the `camera` MCP tools
+  (`describe-camera`, `add-camera-items-to-shopping`).
+- Off by default: select a camera's modes. There is **no global switch** — a
+  camera with no mode selected is simply not analysed, so a house with no
+  configured camera has nothing to stop.
+
+The cascade's numbers, and how to debug a feed: [`vision-feed/README.md`](vision-feed/README.md).
+
 ## 🖥️ Frontend
 
 React application located in the `frontend` folder. Uses `yarn` for package management and `vite` for bundling.
@@ -250,6 +309,43 @@ Charlie supports custom-built echo devices similar to Amazon Alexa or Google Hom
 - 📷 Optional camera module for facial recognition
 
 See the [ESP32-S3 documentation](echo-devices/README.md) for build and setup instructions.
+
+### 🖥️ ESP32-P4 — pull-based screen bundles (`ui.bundle/1`)
+
+The ESP32-P4 drives its two displays (800×1280 DSI main + 480×320 SPI aux) from a
+versioned JSON document, not from pushed pixels. Charlie owns the document; the
+device polls for it, caches it in SPIFFS and renders it with LVGL. Actions run
+on-device; only `call` actions travel back to Charlie.
+
+The device identifies itself with `X-Echo-Mac: <mac>` on every request. `:id` in
+the routes below is the device id (the MAC without separators).
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/echo/:id/ui/rev` | Cheap poll: `{ rev, hash, pages }`. |
+| `GET` | `/echo/:id/ui` | The bundle. `ETag` = bundle hash; `304` when unchanged. |
+| `GET` | `/echo/:id/ui/vars?p=…` | Batch-resolve `external.*` variables. |
+| `POST` | `/echo/:id/ui/actions` | A `call` action: `{ action, params }`. |
+| `PUT` | `/echo/:id/ui` | Publish a bundle (JSON). |
+| `PUT` | `/echo/:id/ui/html` | Publish from HTML (compiled with cheerio on Charlie). |
+
+The contract lives in `nodejs-apis/src/echo/ui/schema.ts` (Zod, source of truth).
+`ui-bundle.schema.json` and `ui-bundle.example.json` are generated from it and
+committed; the firmware repo mirrors the enums and limits in
+`components/echo_screen/include/echo_screen_schema.h`, and a drift test in
+`schema.test.ts` fails when the committed JSON Schema differs from the generated
+one. The full device-side behaviour, limits and authoring rules are documented in
+the firmware repo's `docs/P1_SCREEN_DOCS.md`.
+
+HTML is the authoring format — the brain writes markup and Charlie compiles it:
+
+```html
+<section data-page="home" data-targets="main,aux" data-title="Cuisine">
+  <h1>Bonsoir</h1>
+  <p>Chambre {{external.devices.Chambre.temperature}} C</p>
+  <button data-on-tap="navigate:recipes">Recettes</button>
+</section>
+```
 
 ---
 

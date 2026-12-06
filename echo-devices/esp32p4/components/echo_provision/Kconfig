@@ -1,0 +1,29 @@
+menu "echo_provision (setup portal)"
+
+    config ECHO_PROVISION_ENABLED
+        bool "Serve the Wi-Fi / Charlie setup portal while in configuration mode"
+        default y
+        help
+            When echo_wifi brings up the "configuration mode" SoftAP (see the
+            echo_wifi menu), this starts a small HTTP server on it with a form
+            for the Wi-Fi credentials and the Charlie server address. Saving
+            persists both to NVS and reboots the device. Turn it off for a
+            board that is provisioned only through Kconfig / the build.
+
+    config ECHO_PROVISION_HTTP_PORT
+        int "Setup portal HTTP port"
+        range 1 65535
+        default 80
+        help
+            80 is what a browser reaches with a bare "http://<ip>/" URL, which
+            is what the on-screen instructions show.
+
+    config ECHO_PROVISION_REBOOT_ON_SAVE
+        bool "Reboot after the form is saved"
+        default y
+        help
+            Restarting is the simplest reliable way to leave the setup AP and
+            join the newly entered network. Turn it off to only persist the
+            values (they then apply on the next boot).
+
+endmenu

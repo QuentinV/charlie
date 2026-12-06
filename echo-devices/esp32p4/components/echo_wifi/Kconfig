@@ -1,0 +1,132 @@
+menu "echo_wifi"
+
+    config ECHO_WIFI_ENABLED
+        bool "Bring up the hosted Wi-Fi station at boot"
+        default y
+        help
+            Calls echo_wifi_connect() from app_main(). The P4 has no radio: the
+            station runs through esp_wifi_remote -> esp_hosted -> ESP32-C6 over
+            SDIO (see sdkconfig.defaults). Disable for display-only bring-up or
+            when the C6 has no ESP-Hosted slave firmware flashed: without it
+            esp_wifi_init() blocks on RPC and then times out.
+
+    # Credentials are provisioned at runtime through the setup portal
+    # (echo_provision) and stored in NVS (namespace "echo_wifi"). There is no
+    # build-time SSID/password option: an empty NVS falls back to the setup AP.
+
+    config ECHO_WIFI_MAX_RETRY
+        int "Reconnect attempts before giving up (0 = forever)"
+        range 0 100
+        default 0
+        help
+            A failed attempt costs ECHO_WIFI_RETRY_DELAY_MS. The counter is reset
+            on IP_EVENT_STA_GOT_IP. With 0 the station keeps retrying and only
+            logs the disconnect reason, which is what a kitchen appliance wants.
+
+    config ECHO_WIFI_RETRY_DELAY_MS
+        int "Delay between reconnect attempts (ms)"
+        range 500 60000
+        default 3000
+
+    config ECHO_WIFI_HOSTNAME
+        string "DHCP hostname"
+        default "echo-cook"
+        help
+            Sent in the DHCP request so the router's client list shows a name
+            instead of a MAC address.
+
+    config ECHO_WIFI_NTP_ENABLED
+        bool "Start SNTP once an IP address is obtained"
+        default y
+        help
+            Launches an SNTP client after the station gets an IP address so
+            time()/localtime_r() return wall-clock time (used by the boot status
+            screen and the core.time.* bundle variables). Without it the clock
+            stays at the 1970 epoch and those values show as "not synced".
+
+    config ECHO_WIFI_NTP_SERVER
+        string "NTP server"
+        default "pool.ntp.org"
+        depends on ECHO_WIFI_NTP_ENABLED
+        help
+            Hostname or IP of the NTP server. The system timezone is set from
+            ECHO_WIFI_TZ before the first localtime_r() call.
+
+    config ECHO_WIFI_TZ
+        string "POSIX timezone (TZ)"
+        default "CET-1CEST,M3.5.0,M10.5.0/3"
+        depends on ECHO_WIFI_NTP_ENABLED
+        help
+            POSIX TZ string used to render local time, e.g. "UTC0" or
+            "CET-1CEST,M3.5.0,M10.5.0/3" (Central Europe). Applied with
+            setenv("TZ", ...)/tzset() when SNTP starts.
+
+    config ECHO_WIFI_CONFIG_AP_ENABLED
+        bool "Start a setup SoftAP when the station is unprovisioned/unreachable"
+        default y
+        help
+            When the station has no credentials (empty ECHO_WIFI_SSID and no NVS
+            entry), or it keeps failing to associate, bring up a SoftAP instead
+            of scanning forever. echo_provision serves the setup page on it and
+            the panels show the AP name / IP / instructions rather than the
+            "Waiting for UI from Charlie" fallback.
+
+    config ECHO_WIFI_CONFIG_AP_SSID
+        string "Setup SoftAP SSID"
+        default "EchoCook-Setup"
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+
+    config ECHO_WIFI_CONFIG_AP_PASSWORD
+        string "Setup SoftAP password (empty = open)"
+        default ""
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+        help
+            Empty selects an open AP (the usual captive-portal flow). Anything
+            shorter than 8 characters also falls back to open with a warning,
+            because WPA2 needs at least 8.
+
+    config ECHO_WIFI_CONFIG_AP_CHANNEL
+        int "Setup SoftAP channel"
+        range 1 13
+        default 1
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+
+    config ECHO_WIFI_CONFIG_AP_AFTER_RETRIES
+        int "Failed associations before switching to the setup AP (0 = never)"
+        range 0 100
+        default 10
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+        help
+            After this many failed association attempts the station is replaced
+            by the setup AP so the user can re-enter credentials. 0 disables
+            the switch: the station then keeps retrying forever (the resilient
+            kitchen-appliance behaviour that preceded the setup portal).
+
+    config ECHO_WIFI_AP_IP
+        string "Setup SoftAP IPv4 address"
+        default "192.168.4.1"
+        depends on ECHO_WIFI_CONFIG_AP_ENABLED
+        help
+            Address the setup AP serves the portal on. Shown on the panel and
+            used as the captive-portal URL.
+
+    config ECHO_WIFI_PMF_CAPABLE
+        bool "Advertise PMF (802.11w) capability in the station"
+        default y
+        help
+            Sets wifi_config.sta.pmf_cfg.capable. true is the ESP-IDF default
+            and is right for WPA2/WPA3 mixed networks. Try n only to work
+            around an AP that rejects the handshake when the PMF bit is set
+            (symptom: WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT / CONNECTION_FAIL on a
+            plain WPA2-AES network).
+
+    config ECHO_WIFI_ERASE_CREDENTIALS
+        bool "Erase stored Wi-Fi credentials at boot (one-shot)"
+        default n
+        help
+            Clears the NVS namespace "echo_wifi" on every boot, so the device
+            falls back to the setup portal for re-provisioning. Useful after a
+            provisioning bug: turn it on, flash once, re-enter the credentials
+            through the portal, then turn it back off.
+
+endmenu

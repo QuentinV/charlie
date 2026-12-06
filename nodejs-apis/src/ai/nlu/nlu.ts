@@ -20,8 +20,18 @@ interface SlotConfig {
 
 type Synonyms = { [name: string]: string[] };
 
+/** One intent, either global or scoped to a skill context. */
+export interface IntentEntry {
+    name: string;
+    config: IntentConfig;
+    /** True for `contexts.<name>.intents`, false for the global `intents`. */
+    scoped: boolean;
+}
+
 interface Config {
     intents: { [name: string]: IntentConfig };
+    /** Context-scoped intents, only matchable while the context is active. */
+    contexts?: { [name: string]: { intents: { [name: string]: IntentConfig } } };
     slots?: { [name: string]: SlotConfig };
     synonyms?: Synonyms;
 }
@@ -36,7 +46,8 @@ export interface Intent {
     slots?: { [key: string]: string };
 }
 
-interface IntentMatch {
+/** An intent with its free text, without slots (the router's raw answer). */
+export interface IntentMatch {
     name: string;
     freeText?: string;
     confidence: number;
@@ -45,6 +56,10 @@ interface IntentMatch {
 /** IntentMatch plus the length of the matched trigger (used for tie-breaks). */
 interface ScoredMatch extends IntentMatch {
     triggerLength: number;
+    /** The intent definition that matched, for slot extraction. */
+    config: IntentConfig;
+    /** True when it came from a context (it wins an exact tie, see below). */
+    scoped: boolean;
 }
 
 const THRESHOLD = 0.75;
@@ -206,32 +221,70 @@ function matchScore(text: string, trigger: string): PrefixMatch | undefined {
 }
 
 /**
+ * The intents a turn can match: every global intent, then the intents of each
+ * active skill context (unknown names are ignored, never thrown).
+ *
+ * Exported so the tie-break below can be tested on a synthetic table, without
+ * adding a context to the shipped vocabulary just for a test.
+ */
+export function buildIntentTable(contexts?: string[]): IntentEntry[] {
+    const table: IntentEntry[] = Object.keys(config.intents).map((name) => ({
+        name,
+        config: config.intents[name],
+        scoped: false,
+    }));
+
+    for (const contextName of contexts ?? []) {
+        const scoped = config.contexts?.[String(contextName ?? '').trim()]?.intents;
+        if (!scoped) {
+            continue;
+        }
+        for (const name of Object.keys(scoped)) {
+            table.push({ name, config: scoped[name], scoped: true });
+        }
+    }
+
+    return table;
+}
+
+/**
  * Score every (intent, trigger) candidate and keep the best match above the
  * threshold instead of the first one found. Exact matches score 1.0.
+ *
+ * Tie-breaks, in order: the better score, then the longest trigger (the most
+ * specific intent wins, e.g. volumeDown's "baisse le volume" over
+ * turnOffDevice's bare "baisse"), then a context-scoped intent over a global one
+ * — a context is a deliberate narrowing, and an exact tie means the sentence is
+ * legitimately ambiguous outside it.
  */
-function extractIntent(text: string): IntentMatch | undefined {
+function extractIntent(text: string, table: IntentEntry[]): ScoredMatch | undefined {
     let best: ScoredMatch | undefined;
-    for (const intentKey in config.intents) {
-        const intent = config.intents[intentKey];
-        for (const trigger of intent.starts) {
+
+    for (const entry of table) {
+        for (const trigger of entry.config.starts) {
             const res = matchScore(text, trigger);
             if (!res) continue;
+
             const triggerLength = canonicalize(trigger).split(/\s+/).length;
-            // Keep the best score; on tie prefer the longest trigger so the
-            // most specific intent wins, e.g. volumeDown's "baisse le volume"
-            // over turnOffDevice's bare "baisse".
-            if (
-                best &&
-                (res.score < best.confidence ||
+            if (best) {
+                const better =
+                    res.score > best.confidence ||
+                    (res.score === best.confidence && triggerLength > best.triggerLength) ||
                     (res.score === best.confidence &&
-                        triggerLength <= best.triggerLength))
-            ) {
-                continue;
+                        triggerLength === best.triggerLength &&
+                        entry.scoped &&
+                        !best.scoped);
+                if (!better) {
+                    continue;
+                }
             }
+
             const match: ScoredMatch = {
-                name: intentKey,
+                name: entry.name,
                 confidence: res.score,
                 triggerLength,
+                config: entry.config,
+                scoped: entry.scoped,
             };
             if (res.remaining) {
                 match.freeText = res.remaining;
@@ -239,6 +292,7 @@ function extractIntent(text: string): IntentMatch | undefined {
             best = match;
         }
     }
+
     return best;
 }
 
@@ -313,32 +367,76 @@ function extractNumber(
 export interface FindIntentRequestOptions {
     /** When true, the returned intent carries a 0..1 confidence score. */
     withConfidence?: boolean;
+    /**
+     * Active skill contexts (`contexts.<name>` in `intents.yml`).
+     *
+     * Resolved per turn by `skills/index.ts`: a context only adds intents, it
+     * never hides a global one.
+     */
+    contexts?: string[];
+}
+
+/**
+ * Classify one utterance.
+ *
+ * Global intents are always candidates; the intents of the active `contexts`
+ * are added on top (see `buildIntentTable`). Slots are resolved from the
+ * matched intent's own definition, so a context can reuse the shared `slots`
+ * and `synonyms` vocabulary.
+ */
+/**
+ * Normalise an utterance for matching: strip lead-ins ("charlie, peux-tu…") and
+ * trailing politeness, falling back to the whole sentence when only politeness
+ * remains ("merci", "d'accord" must still match `thanks` / `confirm`).
+ */
+function prepared(text: string): string {
+    const canonical = canonicalize(text);
+    const stripped = stripPhrases(
+        stripPhrases(canonical, LEAD_INS, true),
+        TRAILING_POLITENESS,
+        false
+    );
+    return stripped || canonical;
+}
+
+/**
+ * Match one utterance against an explicit intent table, ignoring slots.
+ *
+ * `findIntent()` is the normal entry point; this one exists so the context
+ * precedence rule can be used and tested without the shipped vocabulary.
+ */
+export function matchIntentIn(
+    text: string,
+    table: IntentEntry[]
+): IntentMatch | undefined {
+    const match = extractIntent(prepared(text), table);
+    if (!match) {
+        return undefined;
+    }
+    const result: IntentMatch = {
+        name: match.name,
+        confidence: match.confidence,
+    };
+    if (match.freeText !== undefined) {
+        result.freeText = match.freeText;
+    }
+    return result;
 }
 
 export function findIntent(
     text: string,
     options?: FindIntentRequestOptions
 ): Intent | undefined {
-    const canonical = canonicalize(text);
-    let prepped = stripPhrases(
-        stripPhrases(canonical, LEAD_INS, true),
-        TRAILING_POLITENESS,
-        false
-    );
-    if (!prepped) {
-        // The whole utterance is politeness only (e.g. "merci", "d'accord"):
-        // keep it so intents like `thanks` / `confirm` can still match it.
-        prepped = canonical;
-    }
+    const prepped = prepared(text);
 
-    const baseIntent = extractIntent(prepped);
+    const baseIntent = extractIntent(prepped, buildIntentTable(options?.contexts));
     if (!baseIntent) {
         return;
     }
 
     const withConfidence = !!options?.withConfidence;
 
-    const intentConfig = config.intents[baseIntent.name];
+    const intentConfig = baseIntent.config;
     if (
         baseIntent.freeText === undefined ||
         !config.slots ||
@@ -389,16 +487,14 @@ export function findIntent(
                     break;
                 }
             }
-        } else {
-            if (remainingWords.length) {
-                const joined = remainingWords.join(' ');
-                const value =
-                    slotConfig.filterFillingsWords === false
-                        ? joined
-                        : normalizeAndSplit(joined, true).join(' ');
-                if (value) {
-                    intent.slots[slotKey] = value;
-                }
+        } else if (remainingWords.length) { 
+            const joined = remainingWords.join(' ');
+            const value =
+                slotConfig.filterFillingsWords === false
+                    ? joined
+                    : normalizeAndSplit(joined, true).join(' ');
+            if (value) {
+                intent.slots[slotKey] = value;
             }
         }
     }

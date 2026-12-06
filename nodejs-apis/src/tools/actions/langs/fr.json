@@ -3,6 +3,18 @@
     "confirm": {
         "response": "Très bien."
     },
+    "cook": {
+        "noSession": "Aucune recette en cours. Choisis une recette sur l'écran ou dis-moi laquelle cuisiner.",
+        "noDevice": "Je ne sais pas quel echo utilise la cuisine pour le moment.",
+        "unknownRecipe": "Je n'ai pas de recette « %{query} » dans la bibliothèque. Cherche-la d'abord dans l'onglet Recettes.",
+        "started": "C'est parti pour « %{title} ». Étape 1 : %{step}",
+        "startedNoSteps": "C'est parti pour « %{title} », mais je n'ai pas ses étapes.",
+        "step": "Étape %{index} sur %{total} : %{step} Ensuite : %{next}",
+        "lastStep": "Étape %{index} sur %{total}, la dernière : %{step}",
+        "withTimer": "C'est noté, j'ai lancé un minuteur de %{duration} pour %{label}.",
+        "notedAhead": "C'est noté pour %{text}, on y reviendra.",
+        "finished": "Bon appétit ! « %{title} » en %{duration}. L'écran affiche le récapitulatif."
+    },
     "deny": {
         "response": "D'accord, on laisse tomber."
     },
@@ -37,8 +49,17 @@
         "serviceDown": "Je n'ai pas pu joindre le service de reconnaissance vocale. Réessaie plus tard.",
         "aborted": "D'accord, j'annule l'enregistrement du profil vocal."
     },
+    "recipes": {
+        "none": "Je n'ai trouvé aucune recette pour %{query}.",
+        "found": "J'ai trouvé %{count} recettes, la mieux notée est « %{title} »%{rating}.",
+        "rating": ", notée %{value} sur 5 avec %{count} avis",
+        "unreachable": "Je n'arrive pas à chercher des recettes pour le moment, le site ne répond pas.",
+        "unknown": "Je n'ai pas de recette « %{query} » dans la bibliothèque. Cherche-la d'abord dans l'onglet Recettes.",
+        "added": "C'est ajouté à la liste de courses.",
+        "failed": "Je n'ai pas réussi à ajouter les ingrédients à la liste de courses."
+    },
     "shopping": {
-        "added": "C'est noté, je l'ajoute à la liste de courses. Je range la liste dans %{seconds} secondes.",
+        "added": "C'est noté, je l'ajoute à la liste de courses.",
         "empty": "Ta liste de courses est vide pour le moment.",
         "pending": "Ta liste de courses est en cours d'analyse, redemande-moi dans un instant.",
         "list": "Dans ta liste de courses : %{items}.",
@@ -48,7 +69,29 @@
     "thanks": {
         "response": "Avec plaisir."
     },
-    "timer": {},
+    "timer": {
+        "set": "C'est noté, je te préviens dans %{duration}.",
+        "setLabel": "C'est noté, je te préviens dans %{duration} pour %{label}.",
+        "list": "Il te reste %{items}.",
+        "none": "Tu n'as aucun minuteur en cours.",
+        "cancelled": "C'est annulé.",
+        "cancelledLabel": "C'est annulé, ton minuteur pour %{label} est supprimé.",
+        "cancelledWhich": "Tu as %{count} minuteurs : %{items}. Dis-moi lequel annuler.",
+        "cancelledNone": "Je n'ai pas trouvé ce minuteur.",
+        "fired": "Ton minuteur de %{duration} est terminé.",
+        "firedLabel": "Ton minuteur pour %{label} est terminé.",
+        "tooLong": "Un minuteur ne peut pas dépasser %{duration}.",
+        "firedTitle": "Minuteur"
+    },
+    "vision": {
+        "none": "Je n'ai encore rien scanné. Utilise l'onglet Scan pour photographier un document.",
+        "pending": "Je suis en train de lire ce document, redemande-moi dans un instant.",
+        "failed": "Je n'ai pas réussi à lire ce document. Tu peux réessayer depuis l'onglet Scan.",
+        "read": "J'ai lu un %{label}.",
+        "savedToRecipes": "C'est enregistré dans tes recettes.",
+        "nothingToSave": "Je n'ai pas de recette à enregistrer. Scanne d'abord une recette.",
+        "saveFailed": "Je n'ai pas réussi à enregistrer la recette."
+    },
     "volume": {},
     "weather": {
         "answer": "Il fait actuellement %{temp}°C, avec %{rain} mm de pluie et %{windspeed} km/h de vent."

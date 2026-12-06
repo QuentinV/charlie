@@ -1,0 +1,83 @@
+menu "echo_debug"
+
+    config ECHO_DEBUG_ENABLED
+        bool "Enable the on-screen debug overlay"
+        default n
+        help
+            Bring-up aid, not part of the product UI. When on, echo_debug
+            subscribes to the gesture events and paints the last recognised one
+            in the corner of a panel, so a gesture can be verified on the bench
+            without a serial console. It reuses echo_ui's LVGL lock, displays and
+            fonts (a sibling of echo_status, not a second UI owner).
+
+            Off by default: a Kconfig default should not put a diagnostic widget
+            on screen for every build, which is why the project opts in through
+            sdkconfig.defaults / sdkconfig.esp32-p4-evboard instead.
+
+    config ECHO_DEBUG_GESTURE_OVERLAY
+        bool "Draw the last recognised gesture"
+        default y
+        depends on ECHO_DEBUG_ENABLED
+        help
+            Paints a small box (gesture name plus the sensor's raw flag bytes) on
+            the display's LVGL top layer. Being on the top layer it stays visible
+            above whatever echo_screen loads, and because neither the layer nor
+            the widgets are clickable it never swallows a touch meant for the UI.
+            Fed by ECHO_EVT_AIR_GESTURE (PAJ7620U2) and ECHO_EVT_GESTURE (touch).
+
+    choice ECHO_DEBUG_GESTURE_PANEL
+        prompt "Panel the gesture readout is drawn on"
+        default ECHO_DEBUG_GESTURE_PANEL_AUX
+        depends on ECHO_DEBUG_GESTURE_OVERLAY
+        help
+            The 3.5 inch panel is the usual choice: the 10.1 inch one carries the
+            Charlie UI, so a corner box there competes with the application.
+
+        config ECHO_DEBUG_GESTURE_PANEL_AUX
+            bool "3.5 inch aux panel (portrait 320x480)"
+            help
+                The aux panel has no touch controller and no application of its
+                own until a bundle targets it, which makes it the cleanest place
+                for a diagnostics readout.
+
+        config ECHO_DEBUG_GESTURE_PANEL_MAIN
+            bool "10.1 inch main panel (800x1280)"
+            help
+                Draws over the Charlie UI on the main panel. Never clickable, so
+                taps still reach the widgets underneath.
+
+        config ECHO_DEBUG_GESTURE_PANEL_BOTH
+            bool "Both panels"
+    endchoice
+
+    config ECHO_DEBUG_GESTURE_HOLD_MS
+        int "How long the last gesture stays highlighted (ms)"
+        range 0 60000
+        default 4000
+        depends on ECHO_DEBUG_GESTURE_OVERLAY
+        help
+            The readout greys out and reports how long ago the last gesture fired
+            once this much time has passed, which makes it obvious when the
+            sensor stops reporting. 0 keeps the last gesture highlighted until
+            the next one arrives.
+
+    config ECHO_DEBUG_LOG_GESTURES
+        bool "Log every gesture and raise echo_gesture to DEBUG"
+        default y
+        depends on ECHO_DEBUG_ENABLED
+        help
+            Logs each gesture on the console and raises the gesture driver's tag
+            (echo_gesture) to DEBUG, which adds the per-poll I2C failures that
+            stay silent at the default log level.
+
+            Raising a tag at runtime cannot resurrect statements that
+            CONFIG_LOG_MAXIMUM_LEVEL removed at compile time, so this only adds
+            the DEBUG lines when the image was built with them:
+            CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y (set in sdkconfig.defaults). With the
+            default maximum level every ESP_LOGD is a dead branch and this option
+            then only enables the per-gesture INFO line.
+
+            Raising one tag is still preferable to CONFIG_LOG_DEFAULT_LEVEL_DEBUG,
+            which would also flood the LVGL and SDIO logs.
+
+endmenu

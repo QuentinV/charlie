@@ -23,17 +23,19 @@ import { Footer } from './components/Footer';
 import { BottomNav } from './components/BottomNav';
 import { DiscoveryPage } from './pages/Discovery';
 import { ProvidersPage } from './pages/Providers';
-import { RoutinesPage } from './pages/Routines';
+import { AutomationsPage } from './pages/Automations';
 import { RoomPage } from './pages/Room';
 import { DevicePage } from './pages/Device';
 import { AiPage } from './pages/AiPage';
 import { ShoppingPage } from './pages/Shopping';
+import { RecipesPage } from './pages/Recipes';
+import { VisionPage } from './pages/Vision';
+import { TimersPage } from './pages/Timers';
 import { DashboardPage } from './pages/Dashboard';
 import { useUnit } from 'effector-react';
 import { ActivitiesPage } from './pages/Activities';
 import { EchoPage } from './pages/Echo';
 import { MemoryPage } from './pages/Memory';
-import { RoutineEditPage } from './pages/RoutineEdit';
 import { settings } from './state/settings';
 import { useSetting } from './state/settingsHooks';
 import SettingsPage from './pages/Settings';
@@ -178,6 +180,10 @@ function AppLayout({ showAiAsk }) {
     const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
     const location = useLocation();
     const isAiRoute = location.pathname === '/ai';
+    const isHomeRoute = location.pathname === '/';
+    const showAi = showAiAsk && !isAiRoute;
+    // The add-room shortcut is a home-page action only.
+    const showAddRoom = isHomeRoute;
 
     return (
         <Box
@@ -217,10 +223,9 @@ function AppLayout({ showAiAsk }) {
                         <Route path="/discovery" element={<DiscoveryPage />} />
                         <Route path="/room/:id" element={<RoomPage />} />
                         <Route path="/device/:id" element={<DevicePage />} />
-                        <Route path="/routines" element={<RoutinesPage />} />
                         <Route
-                            path="/routine/:id"
-                            element={<RoutineEditPage />}
+                            path="/automations"
+                            element={<AutomationsPage />}
                         />
                         <Route path="/ai" element={<AiPage />} />
                         <Route
@@ -229,6 +234,9 @@ function AppLayout({ showAiAsk }) {
                         />
                         <Route path="/memory" element={<MemoryPage />} />
                         <Route path="/shopping" element={<ShoppingPage />} />
+                        <Route path="/recipes" element={<RecipesPage />} />
+                        <Route path="/timers" element={<TimersPage />} />
+                        <Route path="/vision" element={<VisionPage />} />
                         <Route path="/echos" element={<EchoPage />} />
                         <Route path="/dashboard" element={<DashboardPage />} />
                         <Route path="/musics" element={<MusicsPage />} />
@@ -239,7 +247,8 @@ function AppLayout({ showAiAsk }) {
                     </LocalizedErrorBoundary>
                 </Box>
             </Box>
-            {showAiAsk && !isAiRoute && (
+            {/* Bottom action row: add room (home only) + AI chat (gated by its setting) */}
+            {(showAddRoom || showAi) && (
                 <Box
                     sx={{
                         flexGrow: 0,
@@ -252,7 +261,7 @@ function AppLayout({ showAiAsk }) {
                     }}
                 >
                     <Box sx={{ width: '100%', maxWidth: 1400, mx: 'auto' }}>
-                        <Footer />
+                        <Footer showAi={showAi} showAddRoom={showAddRoom} />
                     </Box>
                 </Box>
             )}

@@ -1,5 +1,12 @@
 [
     {
+        "date": "2026-11-29",
+        "description": "Over-the-air updates on the Echo-Cook (ESP32-P4) firmware. The device now accepts the server's 'OTA' command, downloads the firmware published for its type over HTTP (echo_ota + esp_https_ota) and reboots into it; a freshly flashed image is confirmed at the end of boot, so the bootloader rolls back to the previous slot if it never comes up. A two-OTA partition table (ota_0/ota_1 + otadata) makes room for the update, and the firmware reports its own version (1.0.0) so the server can tell which build a device runs. Library 0.1.0, device firmware 1.0.0.",
+        "devices": [
+            "echo-cook"
+        ]
+    },
+    {
         "date": "2026-11-01",
         "description": "MAC address is now read directly from the eFuse (esp_read_mac) instead of WiFi.macAddress(), so the device identity reported to the server is available at any time, even before or without a WiFi connection. This fixes the 'mac' field being empty when the station was not connected, so device settings stay keyed to the correct device across reconnects. Library 1.3.0.",
         "devices": [

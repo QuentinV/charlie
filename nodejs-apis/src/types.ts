@@ -48,6 +48,54 @@ export type RestApiFullHandler = (
 
 export type RestApis = { [route: string]: RestApi };
 
+// --- Skills
+
+/** What one turn tells a skill about itself. */
+export interface SkillTurn {
+    /** Echo the utterance came from, when it came through a device. */
+    echoIp?: string;
+    /** Recognized speaker, when the voice profile identified one. */
+    user?: string;
+    /** Conversation/session id of the turn. */
+    sessionId?: string;
+}
+
+/** The state a skill context resolves to for one turn. */
+export interface SkillContextState {
+    /** True when the context applies (its intents and prompt are enabled). */
+    active: boolean;
+    /** Block appended to the LLM's system prompt while the context is active. */
+    prompt?: string;
+}
+
+/**
+ * Extra conversation context a skill can activate for a turn.
+ *
+ * `name` is the block under `contexts:` in `ai/nlu/intents.yml`: while it is
+ * active those intents become matchable *in addition* to the global ones. The
+ * prompt is the same information handed to the LLM, so a question the router
+ * cannot classify still gets an answer about what the house is doing.
+ */
+export interface SkillContext {
+    /** Context name, e.g. `cooking`. */
+    name: string;
+    /**
+     * Decide per turn. Must be cheap (memory, not the network) and must not
+     * throw — the registry isolates failures, but a failing skill is inactive.
+     */
+    resolve(turn: SkillTurn): Promise<SkillContextState> | SkillContextState;
+}
+
+/** One skill: its REST surface and the contexts it can activate. */
+export interface Skill {
+    /** Stable id, used in logs (`cook`, `recipes`…). */
+    id: string;
+    /** Routes merged into `/api` (see `skills/index.ts`). */
+    apis?: RestApis;
+    /** Contexts this skill may activate for a turn. */
+    contexts?: SkillContext[];
+}
+
 // --- Echo
 
 /** Payload of the `versions` message sent by an echo on every connect. */
@@ -122,6 +170,7 @@ export interface ToolExecutionContext {
     user?: string;
     sessionId?: string;
     memory?: ConversationMemory;
+    echoIp?: string;
 }
 
 export interface ToolExecutor<P> {
@@ -169,6 +218,7 @@ export interface Device {
      *  to pick a renderer (`<type>/<integration>`) and to group devices. */
     integration?: string;
     state?: DeviceState;
+    properties?: Record<string, PropertyValue>;
 }
 
 export enum DeviceTypes {
@@ -180,6 +230,7 @@ export enum DeviceTypes {
     sensor = 'sensor',
     thermostat = 'thermostat',
     button = 'button',
+    camera = 'camera',
     unknown = 'unknown',
 }
 
@@ -202,6 +253,7 @@ export interface Provider {
     host?: string;
     user?: string;
     password?: string;
+    properties?: Record<string, PropertyValue>;
     multidevices?: boolean;
 }
 
@@ -267,13 +319,22 @@ export interface ProviderFunctionDef extends ProviderFunction {
 export interface StatePropertySchema {
     key: string;
     label: string;
-    type: 'boolean' | 'number' | 'range' | 'enum' | 'string';
-    /** Allowed values for `enum` properties. */
-    options?: { value: string; label: string }[];
+    /**
+     * `multienum`: several `options` at once, carried as a CSV string (the flat
+     * `PropertyValue` vocabulary has no arrays) — e.g. a camera's vision modes.
+     */
+    type: 'boolean' | 'number' | 'range' | 'enum' | 'multienum' | 'string';
+    /**
+     * Allowed values for `enum` properties. `description` is an optional one-line
+     * hint for that value (e.g. what a vision mode does), rendered beside it.
+     */
+    options?: { value: string; label: string; description?: string }[];
     min?: number;
     max?: number;
     step?: number;
     unit?: string;
+    /** One line under the control: what the field does. */
+    description?: string;
     /** Telemetry: displayed by the UI, never sent back to the device. */
     readonly?: boolean;
 }
@@ -320,6 +381,17 @@ export interface ProviderApi {
         params: DeviceState
     ) => Promise<DeviceState | boolean>;
     getDeviceState?: (meta: ProviderApiMetaInfo) => Promise<DeviceState>;
+    /**
+     * The device's **durable property bag** (`Device.properties`) — config that
+     * must survive a state write.
+     */
+    getDeviceProperties?: (
+        meta: ProviderApiMetaInfo
+    ) => Promise<Record<string, PropertyValue>>;
+    changeDeviceProperties?: (
+        meta: ProviderApiMetaInfo,
+        patch: Record<string, PropertyValue>
+    ) => Promise<Record<string, PropertyValue>>;
     getCapabilities?: (
         meta: ProviderApiMetaInfo
     ) => Promise<DeviceCapabilities>;
@@ -334,6 +406,7 @@ export interface ProvidersApis {
     api: ProviderApi;
     restApi?: RestApis;
     tools?: Tools;
+    settings?: StatePropertySchema[];
     /** REST base path override (default: lowercased provider-row name).
      *  Lets a provider mount its routes even before a provider row exists /
      *  with a stable path (e.g. Home Assistant → 'ha'). */
@@ -363,22 +436,133 @@ export interface Activity {
     modified?: Date;
 }
 
-// --- Routines
+// --- Automations (event-driven graph)
+
+/**
+ * A CRON schedule as `node-cron` parses it (`'00 07 * * *'`), shared by the
+ * automation CRON trigger and anything else that needs an expression.
+ */
 export interface TimeTrigger {
     expression: string;
 }
 
-export type TriggerType = TimeTrigger;
-export enum TriggerKind {
-    CRON = 'CRON',
+/** How a trigger node wakes its branch up. */
+export type AutomationTriggerType =
+    | 'CRON' // a `node-cron` expression (see `TimeTrigger`)
+    | 'DEVICE_STATE' // a device attribute transitions
+    | 'EVENT' // another action completed (chaining)
+    | 'VISION' // a live-camera event (vision-feed)
+    | 'MANUAL'; // run from the UI / REST
+
+export type AutomationNodeKind = 'trigger' | 'action' | 'notify' | 'condition';
+
+/**
+ * Which devices/attributes can be watched. `attribute` is either one of the two
+ * canonical numbers (`power`, `level`) or a free `properties` key — the same
+ * vocabulary the device provider exposes.
+ */
+export interface DeviceStateTrigger {
+    deviceId: string;
+    attribute: 'power' | 'level' | string;
+    /** Target value: the branch runs when the attribute *enters* it. */
+    to?: PropertyValue;
+    /** Optional origin value (used with `edge: 'leave'`, or to pin a transition). */
+    from?: PropertyValue;
+    /** `enter` (default) fires when value == to; `leave` when it leaves from; */
+    /** `change` fires on any change of the attribute. */
+    edge?: 'enter' | 'leave' | 'change';
+    /** Ignore repeated firings within this window (flapping sensors). */
+    cooldownMs?: number;
 }
 
-export interface Routine {
+/** A live-camera event trigger (`vision-feed` → the automations bus). */
+export interface VisionTrigger {
+    /** Restrict to one camera (device id). */
+    cameraId?: string;
+    /** Require one of these vision modes on the event (empty = any). */
+    modes?: string[];
+    /** Event kind to react to (empty = any). */
+    kind?: VisionEventKind;
+    /** Require one of these classes to be present (empty = any). */
+    classes?: string[];
+}
+
+export interface AutomationTrigger {
+    type: AutomationTriggerType;
+    cron?: TimeTrigger;
+    device?: DeviceStateTrigger;
+    /** For VISION triggers: which live-camera event wakes the branch. */
+    vision?: VisionTrigger;
+    /**
+     * For EVENT triggers: the completion to listen to. Empty = any action
+     * completion. Also accepts `action-completed`, or the precise
+     * `action:<automationId>:<nodeId>`.
+     */
+    event?: string;
+    /** Allow this automation to be re-triggered by its own action (default off). */
+    allowSelfTrigger?: boolean;
+}
+
+/** A gate: the branch continues only when the device attribute matches. */
+export interface ConditionDef {
+    deviceId: string;
+    attribute: 'power' | 'level' | string;
+    op: 'eq' | 'neq' | 'gt' | 'lt' | 'between';
+    /** Single value, or `[min, max]` for `between`. */
+    value?: PropertyValue | PropertyValue[];
+}
+
+export interface AutomationNode {
+    id: string;
+    kind: AutomationNodeKind;
+    label?: string;
+    /** kind === 'trigger' */
+    trigger?: AutomationTrigger;
+    /** kind === 'action' — natural language, run through the existing `ask()`. */
+    action?: { text: string };
+    /** kind === 'notify' — a push notification (no NLU). */
+    notify?: { title?: string; body: string };
+    /** kind === 'condition' */
+    condition?: ConditionDef;
+    /** Graph layout; auto-laid out left→right when absent. */
+    position?: { x: number; y: number };
+}
+
+/** `when` gates whether an edge is followed, from the source node's result. */
+export interface AutomationEdge {
+    id?: string;
+    from: string;
+    to: string;
+    when?: 'always' | 'success' | 'failure';
+}
+
+export interface Automation {
     _id?: string;
     name: string;
-    triggers: { type: TriggerKind; obj: TriggerType }[];
-    actions: string[];
     active: boolean;
+    nodes: AutomationNode[];
+    edges: AutomationEdge[];
+    lastRun?: Date;
+}
+
+/**
+ * One observed `action → state` arc, counted over time (`automation_effects`).
+ *
+ * Written by the runtime observer (`automations/effects.ts`) when a device-state
+ * transition lands inside an action's correlation window. This is how the house
+ * graph draws "this action produced that state" without ever guessing it.
+ */
+export interface AutomationEffect {
+    _id: string;
+    automationId: string;
+    nodeId: string;
+    deviceId: string;
+    attribute: string;
+    value: PropertyValue;
+    /** How many times the arc was observed. */
+    count: number;
+    firstAt: number;
+    lastAt: number;
 }
 
 // --- Shopping list
@@ -424,7 +608,7 @@ export interface ShoppingRawRequest {
     text: string;
     at: number;
     /** `voice` = echo device or browser voice chat (both go through `ask`). */
-    source: 'voice' | 'ui' | 'api' | 'llm';
+    source: 'voice' | 'ui' | 'api' | 'llm' | 'camera';
     user?: string;
     processed: boolean;
 }
@@ -439,7 +623,7 @@ export interface ShoppingList {
     _id?: string;
     /**
      * Scope of the list. Always `household`: the whole home shares one list
-     * (see `shopping/list.ts`), individual requests still record their speaker.
+     * (see `skills/shopping/list.ts`), individual requests still record their speaker.
      */
     scopeKey: string;
     status: 'active' | 'archived';
@@ -450,3 +634,205 @@ export interface ShoppingList {
     items: ShoppingItem[];
     processing?: ShoppingProcessing;
 }
+
+// --- Recipes (cooking)
+
+/**
+ * Yield of a recipe: how many people it serves, and what it produces.
+ *
+ * `0` is the "the source does not say" marker — the same convention the scanned
+ * recipe has always used — so a photo and an imported web page fill the same
+ * three fields and nothing downstream has to know where the recipe came from.
+ */
+export interface RecipeEstimatedFor {
+    /** 0 when the source does not say. */
+    persons: number;
+    /** What it yields ("crêpes"), when the source names it. */
+    name?: string;
+    /** How many items it yields; 0 when the source does not say. */
+    quantity: number;
+}
+
+export interface RecipeIngredient {
+    name: string;
+    /** Absent when the source gives no amount. */
+    quantity?: number;
+    /** Displayed unit ("g", "c. à soupe"), only ever with a quantity. */
+    unit?: string;
+    /** A precision written next to the ingredient ("pour la cuisson"). */
+    note?: string;
+}
+
+/** A cooking recipe — the payload of a scan and of an imported page alike. */
+export interface Recipe {
+    title: string;
+    /** Absent when the source gives neither a number of people nor a yield. */
+    estimatedFor?: RecipeEstimatedFor;
+    /** Seconds, 0 when the source does not say. */
+    prepTimeS: number;
+    cookTimeS: number;
+    ingredients: RecipeIngredient[];
+    steps: string[];
+}
+
+/** Where a stored recipe came from. */
+export type RecipeSource = 'scan' | 'marmiton' | 'manual';
+
+/**
+ * Rating of the source (`4.7`, 692 reviews). Kept because it is how the
+ * household picks *the best* recipe: the search ranks on it, the tab shows it
+ * and the voice says it.
+ */
+export interface RecipeRating {
+    value: number;
+    count: number;
+}
+
+/**
+ * Document of the `recipes` collection: the household's cooking library.
+ *
+ * `recipe` is nested and identical to what a scanned recipe produces; what
+ * surrounds it is provenance. `sourceKey` is the dedupe key (`marmiton:16969`),
+ * so importing the same page twice updates the record instead of adding a
+ * second one.
+ */
+export interface RecipeRecord {
+    _id: string;
+    sourceKey: string;
+    source: RecipeSource;
+    recipe: Recipe;
+    /** French one-liner computed at write time (list rows, voice). */
+    summary: string;
+    /** Folded title, written at save time so the library searches cheaply. */
+    titleFold: string;
+    /** Folded ingredient names, same reason. */
+    ingredientsFold?: string;
+    /** Web sources only. */
+    sourceUrl?: string;
+    imageUrl?: string;
+    description?: string;
+    category?: string;
+    author?: string;
+    keywords?: string[];
+    rating?: RecipeRating;
+    /** Web sources only: the page's own total time. */
+    totalTimeS?: number;
+    /** Vision provenance: the scan the recipe was read from, if any. */
+    scanId?: string;
+    user?: string;
+    createdAt: number;
+    updatedAt: number;
+}
+
+// --- Vision (scanned documents)
+
+/** `pending` while the model works, then `done` or `failed` (retryable). */
+export type VisionScanStatus = 'pending' | 'done' | 'failed';
+
+/** Where the image came from: the tab, an API client, a voice flow, a camera. */
+export type VisionScanSource = 'ui' | 'api' | 'voice' | 'camera';
+
+/** `forced` = the caller named the type (no classifier call was needed). */
+export type VisionTypeSource = 'detected' | 'forced';
+
+/** The image of a scan, stored on disk (metadata only here). */
+export interface VisionImageRef {
+    /** File name in the vision images directory. */
+    file: string;
+    mime: string;
+    bytes: number;
+    /** sha256 of the bytes: the same photo sent twice is recognizable. */
+    hash: string;
+}
+
+/**
+ * One scanned document: the image, the type the vision module resolved and the
+ * data extracted with that type's schema. A failed scan keeps its image, so the
+ * user can retry or correct the type without photographing the paper again.
+ */
+export interface VisionScan {
+    _id: string;
+    status: VisionScanStatus;
+    /** Module id once the document type is known (`recipe`, `generic`…). */
+    type?: string;
+    typeSource?: VisionTypeSource;
+    source: VisionScanSource;
+    /** Recognized speaker / account that sent the image, if any. */
+    user?: string;
+    image: VisionImageRef;
+    /** Module payload: module-specific (see `vision/modules/*.ts`). */
+    data?: any;
+    /** Raw model answer, kept for prompt debugging. */
+    raw?: string;
+    model?: string;
+    /** Module summary, for the list rows and the voice. */
+    summary?: string;
+    error?: string;
+    timingMs?: { detect?: number; extract?: number };
+    createdAt: number;
+    updatedAt: number;
+}
+
+// --- Live cameras (vision-feed)
+
+/**
+ * A camera's live-analysis config is **not** a type of its own: the mode
+ * selection is an ordinary durable device property — `device.properties.visionModes`,
+ * a CSV of ids from `cameras/modes.ts`, where no mode means no analysis — written
+ * by the `camera` provider (`devices/providers/camera`) and read by
+ * `cameras/index.ts`.
+ *
+ * The frame source is **not** here either: a camera provider row is one camera,
+ * so `kind` / `host` / `snapshotUrl` live on the `Provider` (see
+ * `cameras/sources.ts#CameraSource`, a parsed view — never a stored struct).
+ */
+
+/** What a live vision event is. */
+export type VisionEventKind =
+    | 'motion'
+    | 'enter'
+    | 'leave'
+    | 'dwell'
+    | 'appear'
+    | 'disappear'
+    | 'gesture';
+
+/** One semantic observation published by `vision-feed`. */
+export interface VisionEvent {
+    at: number;
+    cameraId: string;
+    /** The selected modes that watch this event's class(es) — event tagging. */
+    modes: string[];
+    kind: VisionEventKind;
+    /** Detected classes (COCO names) on the track(s). */
+    classes: string[];
+    trackId?: number;
+    score?: number;
+    dwellMs?: number;
+    keyframeUrl?: string;
+    vlm?: { tier: 'fast' | 'heavy'; text: string };
+}
+
+// --- Timers
+
+/**
+ * A live timer (see `skills/timers/`). No `_id`: timers are **in memory only**
+ * and a restart forgets them — the activity log is the durable trace.
+ */
+export interface Timer {
+    id: string;
+    /** Free label ("pâtes"); absent when the user did not name it. */
+    label?: string;
+    /** Total delay asked for, in ms. */
+    durationMs: number;
+    createdAt: number;
+    /** Epoch ms when it rings. */
+    expiresAt: number;
+    /** Computed on read (`expiresAt - now`), never stored. */
+    remainingMs: number;
+    /** Recognized speaker who set it, if any. */
+    user?: string;
+    /** Echo that asked for it, so the announcement lands there first. */
+    echoIp?: string;
+}
+

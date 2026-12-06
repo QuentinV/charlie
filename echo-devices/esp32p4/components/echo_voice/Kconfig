@@ -1,0 +1,97 @@
+menu "echo_voice"
+
+    config ECHO_VOICE_ENABLED
+        bool "Wire the wake word, microphone and Charlie upload"
+        default y
+        help
+            Calls echo_voice_init() from app_main(). It registers the echo_audio
+            monitor tap with echo_wakeword, uploads an utterance to echo_ha after
+            a detection and plays the server's TTS reply. Requires echo_audio and
+            echo_wakeword to be up.
+
+    config ECHO_VOICE_UTTERANCE_MAX_MS
+        int "Maximum utterance length (ms)"
+        range 1000 30000
+        default 8000
+        help
+            Hard cap on one recording so a stuck session always ends. The turn
+            normally closes earlier on silence (ECHO_VOICE_SILENCE_MS).
+
+    config ECHO_VOICE_SILENCE_MS
+        int "Trailing silence that ends an utterance (ms)"
+        range 300 5000
+        default 900
+        help
+            Once the microphone has been quiet for this long the recording stops
+            and "end" is sent, so the server can answer without waiting for the
+            full ECHO_VOICE_UTTERANCE_MAX_MS.
+
+    config ECHO_VOICE_SILENCE_RMS
+        int "Silence RMS floor (16-bit full scale)"
+        range 1 4000
+        default 250
+        help
+            Absolute minimum RMS a frame must exceed to count as speech. The
+            effective threshold is max(floor, noise_floor * factor), so this is
+            the value used in a near-silent room. Raise it in a noisy kitchen,
+            lower it if quiet speech is being cut off.
+
+    config ECHO_VOICE_VAD_NOISE_FACTOR
+        int "Speech threshold as a multiple of the ambient noise floor"
+        range 2 20
+        default 4
+        help
+            The capture loop tracks the room's noise floor (it follows a quieter
+            room immediately and creeps up slowly) and ends an utterance when the
+            level stays below noise_floor * this factor. This is what keeps
+            turn-taking working in both a quiet and a loud room instead of
+            relying on one fixed RMS.
+
+    config ECHO_VOICE_VAD_MAX_RMS
+        int "Upper clamp on the adaptive silence threshold"
+        range 200 8000
+        default 2000
+        help
+            Caps the adaptive threshold so a very loud room cannot push it above
+            normal speech; the utterance-length cap then ends the turn instead.
+
+    config ECHO_VOICE_TTS_RATE_HZ
+        int "Server TTS sample rate (Hz)"
+        default 22050
+        help
+            The Charlie server streams 16-bit mono PCM at 22050 Hz. echo_audio
+            reconfigures the codec around the reply and restores the capture rate
+            afterwards.
+
+    config ECHO_VOICE_FOLLOWUP_TIMEOUT_MS
+        int "Default follow-up (conversation) window (ms)"
+        range 1000 60000
+        default 10000
+        help
+            How long to wait for the user to speak after a reply when the server
+            opened conversation mode but sent no "timeout" in playAudio. If no
+            speech starts within the window the device drops back to wake-word
+            mode without sending anything (matching the ESP32HomeAssistant
+            library).
+
+    config ECHO_VOICE_TTS_WARMUP_MS
+        int "Detection warm-up after a reply ends (ms)"
+        range 0 3000
+        default 1000
+        help
+            Wake-word detection stays muted for this long after the speaker goes
+            quiet, so the amplifier/room tail of the reply cannot re-trigger the
+            detector. Mirrors the S3 firmware's clean-window reset after TTS.
+
+    config ECHO_VOICE_PROCESSING_MAX_MS
+        int "How long to report waiting for the reply (ms)"
+        range 1000 120000
+        default 20000
+        help
+            Once an utterance is sent the panel header shows the turn as
+            processing until the reply starts playing. If the server stays silent
+            the header drops back to idle after this long instead of showing
+            "Un instant..." for ever. Display only: nothing in the audio path
+            waits on it, and a late reply is still played.
+
+endmenu

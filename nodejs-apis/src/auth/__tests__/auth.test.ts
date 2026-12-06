@@ -301,6 +301,48 @@ describe('auth gate', () => {
         expect(res.statusCode).toBe(401);
     });
 
+    it('keeps the device screen routes public, without opening publishing', () => {
+        const id = 'aa-bb-cc-dd-ee-ff';
+
+        // What echo_screen_fetch.cpp calls (firmware, no token possible).
+        expect(isPublicRoute('GET', `/api/echo/${id}/ui/rev`)).toBe(true);
+        expect(isPublicRoute('GET', `/api/echo/${id}/ui`)).toBe(true);
+        // The variable batch is posted (`{paths:[…]}`): a `?p=…&p=…` query
+        // string overflows the request line for a full batch. GET stays
+        // accepted for manual calls and older firmware.
+        expect(isPublicRoute('GET', `/api/echo/${id}/ui/vars`)).toBe(true);
+        expect(isPublicRoute('POST', `/api/echo/${id}/ui/vars`)).toBe(true);
+        expect(isPublicRoute('POST', `/api/echo/${id}/ui/actions`)).toBe(true);
+        // Trailing slash is normalised by the gate.
+        expect(isPublicRoute('GET', `/api/echo/${id}/ui/rev/`)).toBe(true);
+
+        // Writing a UI, or anything on another device, still needs a token.
+        expect(isPublicRoute('PUT', `/api/echo/${id}/ui`)).toBe(false);
+        expect(isPublicRoute('PUT', `/api/echo/${id}/ui/html`)).toBe(false);
+        expect(isPublicRoute('POST', `/api/echo/${id}/ui/rollback`)).toBe(false);
+        // Only `/ui/vars` accepts a POST body: the poll routes stay GET.
+        expect(isPublicRoute('POST', `/api/echo/${id}/ui/rev`)).toBe(false);
+        expect(isPublicRoute('DELETE', `/api/echo/${id}/ui`)).toBe(false);
+        expect(isPublicRoute('POST', `/api/echo/${id}/versions`)).toBe(false);
+        // The device routes are the /api ones: no bare alias exists.
+        expect(isPublicRoute('GET', `/echo/${id}/ui/rev`)).toBe(false);
+    });
+
+    it('lets a device through the gate while protection is on', async () => {
+        (settings as any).auth = { enabled: true };
+        const next = jest.fn();
+        await authGate(
+            {
+                method: 'GET',
+                path: '/api/echo/aa-bb-cc-dd-ee-ff/ui/rev',
+                headers: { 'x-echo-mac': 'aa:bb:cc:dd:ee:ff' },
+            },
+            mockRes(),
+            next
+        );
+        expect(next).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps login, status, setup and device OTA public', () => {
         expect(isPublicRoute('POST', '/api/auth/login')).toBe(true);
         expect(isPublicRoute('GET', '/api/auth/status')).toBe(true);

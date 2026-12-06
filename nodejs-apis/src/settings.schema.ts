@@ -15,11 +15,6 @@ const schema: JSONSchema7 = {
             readOnly: true,
             tags: ['Security'],
         },
-        'routines.enabled': {
-            type: 'boolean',
-            title: 'Enable Routines',
-            tags: ['Routines', 'restart'],
-        },
         'echos.menu.enabled': {
             type: 'boolean',
             title: 'Enable menu',
@@ -39,11 +34,6 @@ const schema: JSONSchema7 = {
             type: 'boolean',
             title: 'Enable devices provider ip rotation',
             tags: ['Devices', 'restart'],
-        },
-        'experimental.devices.add.enabled': {
-            type: 'boolean',
-            title: 'Enable add devices',
-            tags: ['Devices', 'Experimental'],
         },
         'experimental.devices.discovery.enabled': {
             type: 'boolean',
@@ -147,12 +137,22 @@ const schema: JSONSchema7 = {
                 'How long Charlie waits after the last added item before turning the raw requests into a structured list.',
             tags: ['Shopping'],
         },
-        'shopping.model': {
-            type: 'string',
-            title: 'Small model used to structure the shopping list',
+        'vision.enabled': {
+            type: 'boolean',
+            title: 'Enable the vision module (scan a document and have it read)',
+            tags: ['Vision'],
+        },
+        'vision.keepScans': {
+            type: 'number',
+            title: 'Number of scanned documents kept (images on disk)',
             description:
-                'Model id served by the LLM router (informational: the restructure request uses LLM_SHOPPING_MODEL).',
-            tags: ['Shopping'],
+                'Older scans and their images are deleted above this count. The extracted data of the recent ones stays readable meanwhile.',
+            tags: ['Vision'],
+        },
+        'vision.maxImageMb': {
+            type: 'number',
+            title: 'Largest accepted scan image (MB)',
+            tags: ['Vision'],
         },
     },
 };

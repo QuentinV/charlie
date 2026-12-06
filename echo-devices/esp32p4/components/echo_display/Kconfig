@@ -1,0 +1,222 @@
+menu "echo_display"
+
+    config ECHO_DISPLAY_DSI_ENABLED
+        bool "Bring up the 10.1\" DSI panel (JD9365, 800x1280)"
+        default y
+        help
+            Creates the MIPI-DSI bus, the DPI panel and the framebuffer. The
+            Waveshare driver performs the I2C power-on sequence internally
+            (I2C_NUM_1, SDA=GPIO7, SCL=GPIO8, address 0x45) — do not initialise
+            I2C for the panel yourself.
+
+    config ECHO_DISPLAY_DSI_RESET_GPIO
+        int "DSI panel RESET GPIO (-1 if not wired)"
+        default -1
+        help
+            The ESP32-P4-WIFI6 wires neither LCD_RST nor TP_RST to a P4 GPIO:
+            reset and backlight live behind the I2C backlight/reset controller
+            at 0x45, which the Waveshare driver drives itself. Leave at -1 on
+            that board. Set a real pin only for a panel that has a discrete
+            reset line, and make sure the pin is not used by another peripheral.
+
+    config ECHO_DISPLAY_DSI_BL_GPIO
+        int "DSI backlight GPIO (-1 if controlled over I2C)"
+        default -1
+        help
+            -1 means "no backlight GPIO": brightness is the controller register
+            0x96 at I2C address 0x45, which the JD9365 driver already writes
+            during its init sequence. This is the correct setting for the
+            ESP32-P4-WIFI6, whose LCD_BL is not a GPIO. Never point this at a
+            pin that another peripheral uses (an earlier revision of this
+            driver forced GPIO26 high here at boot and collided with the SPI
+            panel's SCLK).
+
+    config ECHO_DISPLAY_SPI_ENABLED
+        bool "Bring up the 3.5\" SPI TFT (480x320)"
+        default y
+        help
+            Self-contained esp_lcd_panel_t implementation on SPI2_HOST; see the
+            controller choice below for the pixel format. Set the GPIO numbers
+            to match the actual wiring of your board.
+
+    choice ECHO_DISPLAY_SPI_CONTROLLER
+        prompt "3.5\" SPI controller"
+        default ECHO_DISPLAY_SPI_CTRL_ILI9488
+        help
+            Both controllers accept the same MIPI-DCS commands, but they differ
+            in pixel format and power-on sequence.
+
+        config ECHO_DISPLAY_SPI_CTRL_ST7796
+            bool "ST7796 / ST7796S (RGB565, 2 bytes per pixel)"
+            help
+                Common on 3.5\" 320x480 modules sold as \"ST7796\". RGB565 is
+                the native SPI format, so no pixel expansion is needed and the
+                bus carries a third less data than RGB666.
+
+        config ECHO_DISPLAY_SPI_CTRL_ILI9488
+            bool "ILI9488 (RGB666, 3 bytes per pixel)"
+            help
+                The ILI9488 does not reliably accept RGB565 over SPI, so every
+                pixel is expanded to 18-bit RGB666 before transmission.
+    endchoice
+
+    config ECHO_DISPLAY_SPI_SCLK_GPIO
+        int "SPI SCLK GPIO"
+        default 26
+
+    config ECHO_DISPLAY_SPI_MOSI_GPIO
+        int "SPI MOSI GPIO"
+        default 23
+
+    config ECHO_DISPLAY_SPI_CS_GPIO
+        int "SPI CS GPIO"
+        default 20
+
+    config ECHO_DISPLAY_SPI_DC_GPIO
+        int "SPI D/C GPIO"
+        default 22
+
+    config ECHO_DISPLAY_SPI_RST_GPIO
+        int "SPI RESET GPIO (-1 if tied to 3V3)"
+        default 21
+
+    config ECHO_DISPLAY_SPI_BL_GPIO
+        int "SPI backlight GPIO (-1 if tied to 3V3)"
+        default -1
+
+    config ECHO_DISPLAY_SPI_SELFTEST
+        bool "Paint a raw 4-quadrant self-test on the 3.5\" panel at boot"
+        default n
+        help
+            Bring-up aid: after the panel comes up, paint four quadrants
+            (red/green/blue/white) through the raw SPI pixel path before LVGL
+            starts, then hold them for 2 s. If the quadrants show the right
+            colours, the controller choice and wiring are correct and a missing
+            UI is an LVGL issue; garbled colours mean the wrong controller
+            (switch the ECHO_DISPLAY_SPI_CTRL_* choice); a blank panel means the
+            pixel path or wiring is at fault. Leave off for normal operation.
+
+    config ECHO_DISPLAY_SPI_SWAP_XY
+        bool "3.5\" panel shows a landscape (480x320) layout"
+        default n
+        help
+            Off keeps the panel and the UI in the native portrait orientation
+            (320x480). On rotates the UI 90 degrees to a 480x320 landscape
+            layout; the UI size follows this option automatically.
+
+    config ECHO_DISPLAY_SPI_MIRROR_X
+        bool "Mirror the 3.5\" panel X axis"
+        default n
+        help
+            Flip the image left-to-right if your module's flex/bezel mirrors
+            one axis. Combine with MIRROR_Y for a 180-degree flip. The SPI
+            module has no touch controller, so nothing else is affected. For this
+            board only MIRROR_Y is on by default (MADCTL 0x88).
+
+    config ECHO_DISPLAY_SPI_MIRROR_Y
+        bool "Mirror the 3.5\" panel Y axis"
+        default y
+
+    config ECHO_DISPLAY_TOUCH_ENABLED
+        bool "Enable touch input on the 10.1\" DSI panel"
+        default y
+        help
+            Polls the GT911/GT9271 capacitive controller on the I2C bus the
+            Waveshare driver installs (I2C_NUM_1, SDA=GPIO7, SCL=GPIO8, 100 kHz)
+            and publishes ECHO_EVT_GESTURE events. The 3.5" SPI panel has no
+            touch controller. Leave disabled to skip touch entirely.
+
+    config ECHO_DISPLAY_TOUCH_SWAP_XY
+        bool "Swap touch X/Y axes"
+        default n
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+        help
+            Some panel batches mount the controller rotated by 90 degrees
+            relative to the display. The driver already detects that on its own by
+            comparing the range the controller announces (e.g. 1280x800) with the
+            panel (800x1280) and swaps when they disagree; enable this to force a
+            swap for a module whose announced range does not tell the truth. The
+            boot log prints the decision as "touch map: swap the axes, ...".
+
+    config ECHO_DISPLAY_TOUCH_MIRROR_X
+        bool "Mirror touch X axis"
+        default n
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+        help
+            Flips the mapped X, for a module mounted the other way round. Note
+            that the calibration below is expressed in raw units of the display's
+            corners as it is actually mounted: measure it before enabling this.
+
+    config ECHO_DISPLAY_TOUCH_MIRROR_Y
+        bool "Mirror touch Y axis"
+        default n
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+        help
+            Flips the mapped Y; see MIRROR_X.
+
+    config ECHO_DISPLAY_TOUCH_CAL_X_MIN
+        int "Raw X reported for the display's left edge (0 = use the announced range)"
+        default 12
+        range 0 4096
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+        help
+            The controller reports in the coordinate space the module vendor
+            configured, which does not have to match the panel it is glued to.
+
+            The four CAL_* values are the raw readings for the display's top-left
+            (X_MIN, Y_MIN) and bottom-right (X_MAX, Y_MAX) corners. Measured on
+            this 10.1" unit: x 12..776, y 16..1267 for the panel's 800x1280 --
+            about one percent inside every edge, which is simply where a finger
+            centre lands. The controller reads both coordinates little endian
+            with no track-id byte in front of the point; see gt_poll() in
+            echo_display_touch.cpp for the four-corner dump that proves it.
+
+            Do not copy a calibration from another module: a controller loaded
+            with a different config reports other numbers, and a Y_MAX below the
+            real bottom edge pins every touch to the panel's corner.
+            Re-measure by tapping the two corners and reading the raw=(x,y) field
+            of the 'contact ...' line.
+
+            Set all four to 0 to scale by the range the controller announces at
+            boot, which the "touch map:" line reports. A calibration that does not
+            fit that range is ignored at boot with a warning.
+
+    config ECHO_DISPLAY_TOUCH_CAL_X_MAX
+        int "Raw X reported for the display's right edge (0 = use the announced range)"
+        default 776
+        range 0 4096
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+
+    config ECHO_DISPLAY_TOUCH_CAL_Y_MIN
+        int "Raw Y reported for the display's top edge (0 = use the announced range)"
+        default 16
+        range 0 4096
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+
+    config ECHO_DISPLAY_TOUCH_CAL_Y_MAX
+        int "Raw Y reported for the display's bottom edge (0 = use the announced range)"
+        default 1267
+        range 0 4096
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+
+    config ECHO_DISPLAY_TOUCH_I2C_ADDR
+        hex "Touch controller 7-bit I2C address"
+        default 0x5D
+        range 0x08 0x77
+        depends on ECHO_DISPLAY_TOUCH_ENABLED
+        help
+            GT911/GT9271 strap their address to 0x5D or 0x14 depending on the
+            INT/RST sequence at power-on. The other address is probed as a
+            fallback, so either value works; set the one that stops the warning.
+
+    config ECHO_DISPLAY_SPI_PCLK_HZ
+        int "SPI pixel clock in Hz"
+        range 1000000 80000000
+        default 40000000
+        help
+            ST7796 and ILI9488 modules typically accept 40 MHz; long jumper wires
+            may need 20 MHz for a stable image. The ST7796 moves 2 bytes per
+            pixel against 3 for the ILI9488, so it refreshes noticeably faster at
+            the same clock.
+
+endmenu

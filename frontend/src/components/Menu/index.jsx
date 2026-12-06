@@ -14,7 +14,6 @@ import {
 import MenuIcon from '@mui/icons-material/Menu';
 import HomeIcon from '@mui/icons-material/Home';
 import DashboardIcon from '@mui/icons-material/Dashboard';
-import AutoModeIcon from '@mui/icons-material/AutoMode';
 import ExploreIcon from '@mui/icons-material/Explore';
 import RouterIcon from '@mui/icons-material/Router';
 import ChatIcon from '@mui/icons-material/Chat';
@@ -26,6 +25,9 @@ import SettingsIcon from '@mui/icons-material/Settings';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
 import LogoutIcon from '@mui/icons-material/Logout';
 import ShoppingCartIcon from '@mui/icons-material/ShoppingCart';
+import MenuBookIcon from '@mui/icons-material/MenuBook';
+import DocumentScannerIcon from '@mui/icons-material/DocumentScanner';
+import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useUnit } from 'effector-react';
 import { useTranslation } from 'react-i18next';
@@ -42,7 +44,6 @@ export const Menu = () => {
     const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
     const navigate = useNavigate();
     const location = useLocation();
-    const enableAddRoutine = useSetting('routines.enabled');
     const showAiAsk = useSetting('experimental.ai.ask.show');
     const pwaPrompt = useUnit($pwaPrompt);
     const authState = useUnit(auth.$auth);
@@ -66,12 +67,13 @@ export const Menu = () => {
         },
     ];
 
-    enableAddRoutine &&
-        navItems.push({
-            labelKey: 'nav.routines',
-            route: '/routines',
-            icon: <AutoModeIcon fontSize="small" />,
-        });
+    // Automations are always enabled (no feature flag), so the entry is always
+    // in the menu — it is the one place that shows the whole house as a graph.
+    navItems.push({
+        labelKey: 'nav.automations',
+        route: '/automations',
+        icon: <AccountTreeIcon fontSize="small" />,
+    });
 
     devicesDiscovery &&
         navItems.push({
@@ -117,6 +119,27 @@ export const Menu = () => {
             labelKey: 'nav.shopping',
             route: '/shopping',
             icon: <ShoppingCartIcon fontSize="small" />,
+        });
+
+    // Recettes: always available (no setting), like the memory browser.
+    navItems.push({
+        labelKey: 'nav.recipes',
+        route: '/recipes',
+        icon: <MenuBookIcon fontSize="small" />,
+    });
+
+    // Minuteurs: always available too (no setting at all).
+    navItems.push({
+        labelKey: 'nav.timers',
+        route: '/timers',
+        icon: <TimerOutlinedIcon fontSize="small" />,
+    });
+
+    useSetting('vision.enabled', true) &&
+        navItems.push({
+            labelKey: 'nav.vision',
+            route: '/vision',
+            icon: <DocumentScannerIcon fontSize="small" />,
         });
 
     echosMenu &&

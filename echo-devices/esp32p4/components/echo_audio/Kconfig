@@ -1,0 +1,219 @@
+menu "echo_audio"
+
+    config ECHO_AUDIO_ENABLED
+        bool "Bring up the onboard microphone + speaker (ES8311)"
+        default y
+        help
+            Calls echo_audio_init()/start() from app_main(). The board carries an
+            ES8311 mono codec (analog mic on its ADC, speaker on its DAC) and an
+            NS4150B power amplifier. echo_audio owns the I2S bus and reuses the
+            I2C port the JD9365 display driver installs, so it must be initialised
+            after echo_display_init().
+
+    config ECHO_AUDIO_I2S_PORT
+        int "I2S port (0-2 on ESP32-P4)"
+        range 0 2
+        default 0
+        depends on ECHO_AUDIO_ENABLED
+
+    config ECHO_AUDIO_MCLK_GPIO
+        int "ES8311 MCLK GPIO"
+        default 13
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Master clock the ESP32-P4 drives to the codec. GPIO13 on the
+            ESP32-P4-WIFI6 (Waveshare "I2S Audio Demo").
+
+    config ECHO_AUDIO_BCLK_GPIO
+        int "ES8311 SCLK/BCLK GPIO"
+        default 12
+        depends on ECHO_AUDIO_ENABLED
+
+    config ECHO_AUDIO_WS_GPIO
+        int "ES8311 LRCK/WS GPIO"
+        default 10
+        depends on ECHO_AUDIO_ENABLED
+
+    config ECHO_AUDIO_DOUT_GPIO
+        int "ES8311 DSDIN (ESP -> codec) GPIO"
+        default 9
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Playback data: the ESP32-P4 drives this line, the ES8311 DAC reads it.
+
+    config ECHO_AUDIO_DIN_GPIO
+        int "ES8311 ASDOUT (codec -> ESP) GPIO"
+        default 11
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Capture data: the ES8311 ADC (microphone) drives this line.
+
+    config ECHO_AUDIO_PA_GPIO
+        int "PA_CTRL (NS4150B enable) GPIO (-1 = no PA control)"
+        default 53
+        depends on ECHO_AUDIO_ENABLED
+        help
+            The amplifier enable line is active high. echo_audio raises it only
+            while playback is running so an idle board does not hiss; -1 leaves
+            the pin alone (a carrier without PA control).
+
+    config ECHO_AUDIO_I2C_PORT
+        int "I2C port shared with the display driver"
+        range 0 1
+        default 1
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Port 1 is the bus the Waveshare JD9365 driver installs on
+            SDA=GPIO7 / SCL=GPIO8 and never releases. echo_audio reuses it, so it
+            must match CONFIG_ECHO_DISPLAY_* / CONFIG_ECHO_SENSORS_I2C_PORT — 1 on
+            the ESP32-P4-WIFI6.
+
+    config ECHO_AUDIO_I2C_ADDR
+        hex "ES8311 7-bit I2C address"
+        default 0x18
+        range 0x08 0x77
+        depends on ECHO_AUDIO_ENABLED
+
+    config ECHO_AUDIO_SAMPLE_RATE_HZ
+        int "Capture sample rate (Hz)"
+        default 16000
+        depends on ECHO_AUDIO_ENABLED
+        help
+            16 kHz mono matches the wake word pipeline and the Charlie upload, so
+            no resampling is needed. The ES8311 also plays the server's 22050 Hz
+            TTS by reconfiguring the bus around playback.
+
+    config ECHO_AUDIO_MIC_GAIN_DB
+        int "ES8311 mic gain (dB)"
+        range 0 42
+        default 30
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Hardware ADC gain applied to the microphone. Raise it until normal
+            speech peaks around -12 dBFS; 30 dB is a sane starting point for the
+            onboard analog mic.
+
+    config ECHO_AUDIO_SPEAKER_VOLUME
+        int "Speaker volume (0-100)"
+        range 0 100
+        default 70
+        depends on ECHO_AUDIO_ENABLED
+
+    config ECHO_AUDIO_VOLUME_PERSIST
+        bool "Remember the speaker volume across reboots"
+        default y
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Stores the last volume set at runtime (the 10.1-inch header control)
+            in NVS, so it survives a reboot. CONFIG_ECHO_AUDIO_SPEAKER_VOLUME is
+            the factory value used until a level has been stored.
+
+    # --- Capture quality (ES8311 ADC) -----------------------------------------
+    # The listener runs in an unknown room, so the capture chain aims for a
+    # stable, well-leveled 16 kHz mono signal rather than a single fixed gain:
+    # the ADC high-pass removes rumble/DC and the hardware ALC adapts the level
+    # to the environment (quiet room lifted, loud room backed off).
+
+    config ECHO_AUDIO_DIGITAL_MIC
+        bool "Microphone is a digital (PDM) MEMS mic"
+        default n
+        depends on ECHO_AUDIO_ENABLED
+        help
+            The ES8311 drives either its analog microphone input (internal PGA)
+            or a PDM digital microphone. Leave this off for the analog input on
+            most carriers; enable it only when the board routes a digital MEMS
+            mic to the codec's DMIC pin. With a digital mic wired but this off
+            (or vice versa) the ADC reads the wrong input and captures only
+            noise.
+
+    config ECHO_AUDIO_ADC_HPF
+        bool "Enable the ES8311 ADC high-pass / DC-cancel filter"
+        default y
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Removes DC offset and low-frequency rumble (mains hum, extractor fan,
+            the capture-open thump) ahead of the ALC. The two register values
+            below override the driver's open() defaults (0x0A / 0x6A).
+
+    config ECHO_AUDIO_ADC_REG1B
+        hex "ES8311 ADC register 0x1B (HPF s1 + automute)"
+        depends on ECHO_AUDIO_ADC_HPF
+        default 0x0A
+
+    config ECHO_AUDIO_ADC_REG1C
+        hex "ES8311 ADC register 0x1C (EQ + HPF s2 / DC cancel)"
+        depends on ECHO_AUDIO_ADC_HPF
+        default 0x6A
+
+    config ECHO_AUDIO_ALC_ENABLED
+        bool "Enable the ES8311 ADC automatic level control (ALC)"
+        default y
+        depends on ECHO_AUDIO_ENABLED
+        help
+            The ADC ALC adapts the digital gain to the environment: it lifts
+            quiet speech in a silent room and backs off in a loud one, so a
+            single analog setting works everywhere. The noise gate behind it
+            mutes the ADC between utterances. The three register values below are
+            written after open(); they are NOT set by esp_codec_dev, so verify
+            the effective registers with ECHO_AUDIO_ADC_DUMP_REGS and tune to the
+            ES8311 datasheet for the target room.
+
+    config ECHO_AUDIO_ALC_REG18
+        hex "ES8311 ADC register 0x18 (ALC enable + window size)"
+        depends on ECHO_AUDIO_ALC_ENABLED
+        default 0x3A
+
+    config ECHO_AUDIO_ALC_REG19
+        hex "ES8311 ADC register 0x19 (ALC max level)"
+        depends on ECHO_AUDIO_ALC_ENABLED
+        default 0x88
+
+    config ECHO_AUDIO_ALC_REG1A
+        hex "ES8311 ADC register 0x1A (ALC automute / noise gate)"
+        depends on ECHO_AUDIO_ALC_ENABLED
+        default 0x77
+
+    config ECHO_AUDIO_ADC_DUMP_REGS
+        bool "Log the ES8311 ADC registers once after the first open"
+        default n
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Prints 0x14/0x16/0x17/0x18/0x19/0x1A/0x1B/0x1C so the microphone path
+            can be verified from the console without a scope. Off by default to
+            keep the boot log quiet.
+
+    config ECHO_AUDIO_CHANNEL_DIAG
+        bool "Log the left/right I2S channel RMS once after capture starts"
+        default n
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Confirms which I2S slot carries the microphone (only one line, about
+            a second after the capture task starts). Off by default.
+
+    config ECHO_AUDIO_PREROLL_MS
+        int "Wake-word pre-roll buffered ahead of an utterance (ms)"
+        range 0 2000
+        default 1000
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Milliseconds of microphone audio kept in a rolling buffer and sent
+            immediately when a wake word opens an utterance, so the server
+            receives the wake-word audio together with the request (it validates
+            and strips the phrase itself, exactly like the ESP32HomeAssistant
+            library). 1000 ms covers the whole phrase and hides the trigger ->
+            record latency. 0 disables the pre-roll (utterance starts at the
+            trigger).
+
+    config ECHO_AUDIO_SETTLE_MS
+        int "Frames dropped after a codec (re)open (ms)"
+        range 0 400
+        default 100
+        depends on ECHO_AUDIO_ENABLED
+        help
+            The ADC starts with a near-full-scale power-up spike after every codec
+            (re)open (boot, and after each TTS turn that flips the bus to 22.05 kHz
+            and back). The capture task discards this many milliseconds of frames so
+            the spike never reaches the wake gate, the pre-roll buffer or an
+            utterance. 0 disables the discard.
+
+endmenu

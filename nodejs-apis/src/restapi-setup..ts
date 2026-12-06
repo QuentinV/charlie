@@ -3,11 +3,13 @@ import fs from 'fs';
 import https from 'https';
 import cors from 'cors';
 import managerApis from './manager';
+import { apis as skillsApis } from './skills';
 import { getProvidersRestApis } from './devices';
 import { HttpError } from './errors';
 import swaggerUi from 'swagger-ui-express';
 import { defaultApiPath, getSwaggerDoc } from './swagger';
 import { registerNotificationApi } from './core/notifications';
+import { registerVisionUpload } from './vision/api';
 import { authGate } from './auth/middleware';
 
 export async function setupRestApi() {
@@ -26,13 +28,19 @@ export async function setupRestApi() {
     // firmware, Swagger) lives in auth/middleware.ts.
     app.use(authGate);
 
+    // Vision uploads carry a photo: raw bytes (or a base64 JSON body) far above
+    // the 100 kB default of `express.json()`, so that route brings its own
+    // parsers and must be mounted before the global one, which would otherwise
+    // reject the request first.
+    registerVisionUpload(app);
+
     app.use(express.json());
 
     const swaggerDoc = await getSwaggerDoc();
     app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDoc));
 
     // init endpoints
-    const apis = { ...managerApis, ...(await getProvidersRestApis()) };
+    const apis = { ...managerApis, ...skillsApis, ...(await getProvidersRestApis()) };
     Object.entries(apis).forEach(([path, fullapi]) => {
         const builtPath = `${defaultApiPath}${path}`;
         Object.entries(fullapi).forEach(([methodName, endpoint]) => {

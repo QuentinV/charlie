@@ -324,6 +324,63 @@ describe('findIntent', () => {
         });
     });
 
+    test('set timer', async () => {
+        expect(await findIntent('rappelle moi dans 5 minutes')).toStrictEqual({
+            name: 'setTimer',
+            freeText: '5 minutes',
+            slots: {
+                number: '5',
+                timeUnit: 'min',
+            },
+        });
+
+        expect(
+            await findIntent('mets un minuteur de 10 minutes pour les pâtes')
+        ).toStrictEqual({
+            name: 'setTimer',
+            freeText: 'de 10 minutes pour les pâtes',
+            slots: {
+                number: '10',
+                timeUnit: 'min',
+                // "pour" is a filling word (`synFillingWords`), like "par": the
+                // slot holds the subject only, so it agrees with the cancel
+                // phrasing right below.
+                text: 'pates',
+            },
+        });
+
+        expect(await findIntent('minuteur de 20 minutes')).toStrictEqual({
+            name: 'setTimer',
+            freeText: '20 minutes',
+            slots: {
+                number: '20',
+                timeUnit: 'min',
+            },
+        });
+    });
+
+    test('ask and cancel timers', async () => {
+        expect(await findIntent('quels minuteurs')).toStrictEqual({
+            name: 'askTimers',
+        });
+
+        expect(await findIntent('annule le minuteur des pâtes')).toStrictEqual({
+            name: 'cancelTimer',
+            freeText: 'des pâtes',
+            slots: {
+                text: 'pates',
+            },
+        });
+
+        // The leftover word is the timer itself ("annule le minuteur"): the
+        // whole utterance is a trigger, so no label is set at all and the live
+        // timer is the one cancelled. `timerLabel` guards the same case when a
+        // label does come out of a shorter trigger.
+        expect(await findIntent('arrête le minuteur')).toStrictEqual({
+            name: 'cancelTimer',
+        });
+    });
+
     test('lead-ins, politeness and separators', async () => {
         expect(await findIntent('Charlie, allume la lumière')).toStrictEqual({
             name: 'turnOnDevice',
@@ -414,6 +471,51 @@ describe('findIntent', () => {
         });
     });
 
+    test('device move nuance (un peu / beaucoup)', async () => {
+        // "un peu" / "beaucoup" become a `nuance` slot (slightly / strongly) that
+        // the action turns into a signed level change. Like every slot, the
+        // phrase stays in `freeText`; the action strips it for the device search
+        // only (see `stripNuance`).
+        expect(await findIntent('ferme un peu le volet')).toStrictEqual({
+            name: 'closeDevice',
+            freeText: 'un peu le volet',
+            slots: { nuance: 'slightly', deviceType: 'shutter' },
+        });
+        expect(await findIntent('ouvre un peu le volet')).toStrictEqual({
+            name: 'openDevice',
+            freeText: 'un peu le volet',
+            slots: { nuance: 'slightly', deviceType: 'shutter' },
+        });
+        expect(await findIntent('ferme beaucoup le volet')).toStrictEqual({
+            name: 'closeDevice',
+            freeText: 'beaucoup le volet',
+            slots: { nuance: 'strongly', deviceType: 'shutter' },
+        });
+        expect(await findIntent('ferme un petit peu le volet')).toStrictEqual({
+            name: 'closeDevice',
+            freeText: 'un petit peu le volet',
+            slots: { nuance: 'slightly', deviceType: 'shutter' },
+        });
+        // A device with no known type (a gate) is not a deviceType: it lands in
+        // freeText/room, as it does without the nuance.
+        expect(await findIntent('ferme un peu le portail')).toStrictEqual({
+            name: 'closeDevice',
+            freeText: 'un peu le portail',
+            slots: { nuance: 'slightly', room: 'portail' },
+        });
+        // Regression: a bare move is untouched.
+        expect(await findIntent('ferme le volet')).toStrictEqual({
+            name: 'closeDevice',
+            freeText: 'le volet',
+            slots: { deviceType: 'shutter' },
+        });
+        expect(await findIntent('ferme le portail')).toStrictEqual({
+            name: 'closeDevice',
+            freeText: 'le portail',
+            slots: { room: 'portail' },
+        });
+    });
+    
     test('small talk', async () => {
         expect(await findIntent('merci')).toStrictEqual({ name: 'thanks' });
         expect(await findIntent('merci beaucoup')).toStrictEqual({

@@ -1,3 +1,14 @@
+# Intent matching: a trigger is compared with the START of the utterance.
+#
+# Two levels:
+#
+#   intents:                      always available.
+#   contexts.<name>.intents:      only while the skill owning <name> is active
+#                                 (resolved per turn by skills/index.ts).
+#
+# A context narrows what *extra* phrases mean; it never disables a global
+# intent, so "allume la lumière" keeps working while a recipe is on screen.
+# `slots:` and `synonyms:` below are shared by both levels.
 intents:
     greet:
         starts:
@@ -34,6 +45,7 @@ intents:
             - relève
         slots:
             - plurial
+            - nuance
             - deviceType
             - predefinedRoom
             - room
@@ -45,6 +57,7 @@ intents:
             - abaisse
         slots:
             - plurial
+            - nuance
             - deviceType
             - predefinedRoom
             - room
@@ -107,6 +120,61 @@ intents:
         slots:
             - number
             - timeUnit
+
+    # --- Timers (a live reminder: answered at once, spoken when it rings) ---
+    # "mets un minuteur de 10 minutes", "rappelle-moi dans 5 minutes pour les
+    # pâtes". `wait` above stays the blocking delay of automation action nodes.
+    setTimer:
+        starts:
+            - mets un minuteur
+            - met un minuteur
+            - mets le minuteur
+            - mets moi un minuteur
+            - mes un minuteur
+            - lance un minuteur
+            - cree un minuteur
+            - creer un minuteur
+            - minuteur de
+            - minuteur dans
+            - rappelle moi dans
+            - previens moi dans
+            - previent moi dans
+            - compte
+        slots:
+            - number
+            - timeUnit
+            - text
+
+    # "annule le minuteur des pâtes", "arrête le minuteur"
+    cancelTimer:
+        starts:
+            - annule le minuteur
+            - annule mon minuteur
+            - annule les minuteurs
+            - annule mes minuteurs
+            - arrete le minuteur
+            - arrete mon minuteur
+            - arrete les minuteurs
+            - supprime le minuteur
+            - supprime mon minuteur
+            - efface le minuteur
+            - stop le minuteur
+        slots:
+            - text
+
+    # "quels minuteurs", "il reste combien de temps"
+    askTimers:
+        starts:
+            - quels minuteurs
+            - quelles minuteurs
+            - liste mes minuteurs
+            - liste les minuteurs
+            - mes minuteurs
+            - temps restant
+            - il reste combien de temps
+            - combien de temps il reste
+            - ou en est mon minuteur
+            - ou en sont mes minuteurs
 
     askTime:
         starts:
@@ -290,6 +358,82 @@ intents:
             - contenu de la liste de courses
             - dans ma liste de courses
 
+    # --- Scanned documents (the photo comes from the Scan tab; the voice reads
+    # the result — see vision/modules/) ---
+    # "lis le dernier document", "qu'est-ce que j'ai scanné ?"
+    readLastScan:
+        starts:
+            - lis le dernier document
+            - lis le dernier scan
+            - lis moi le dernier document
+            - dernier document scanne
+            - dernier scan
+            - qu est ce que j ai scanne
+            - document que j ai scanne
+            - montre moi le dernier document
+
+    # "ajoute la recette à mes recettes" — the ingredients reach the shopping list
+    # from the recipe itself (see skills/recipes/).
+    saveScanToRecipes:
+        starts:
+            - ajoute la recette a mes recettes
+            - ajoute la recette dans mes recettes
+            - mets la recette dans mes recettes
+            - enregistre la recette
+            - enregistre la derniere recette
+            - sauvegarde la recette
+            - garde la recette
+            - ajoute le document a mes recettes
+
+    # --- Recipes (a household library, filled from Marmiton or the Scan tab) ---
+    # "cherche une recette de poulet basquaise" — never saves anything by voice.
+    searchRecipe:
+        starts:
+            - cherche une recette
+            - cherche moi une recette
+            - cherche des recettes
+            - cherche moi des recettes
+            - trouve une recette
+            - trouve moi une recette
+            - trouve des recettes
+            - trouve moi des recettes
+            - je veux une recette
+            - une recette de
+        slots:
+            - text
+
+    # "ajoute les ingrédients de la recette au poulet basquaise"
+    addRecipeIngredients:
+        starts:
+            - ajoute les ingredients de la recette
+            - mets les ingredients de la recette
+            - ajoute les ingredients de
+            - mets les ingredients de
+            - ajoute les ingredients du
+            - mets les ingredients du
+        slots:
+            - text
+
+    # --- Cooking the dish (the library above is about finding/saving recipes) ---
+    # "cuisine le gratin dauphinois", "je commence la recette" — asking to cook is
+    # a command, so it stays global. The phrases that only make sense *while*
+    # cooking ("j'ai ajouté les oignons", "et ensuite ?") live in
+    # `contexts.cooking` below.
+    startCooking:
+        starts:
+            - cuisine le
+            - cuisine la
+            - cuisine les
+            - cuisine une
+            - je cuisine
+            - on cuisine
+            - commence la recette
+            - commencer la recette
+            - lance la recette
+            - demarre la recette
+        slots:
+            - text
+
     thanks:
         starts:
             - merci
@@ -337,12 +481,68 @@ intents:
             - oublie tout ce que tu sais
             - oublie tout ce que je t ai dit
 
+# Context-scoped intents: matchable only while the skill that owns the context
+# is active for the turn (`SkillContext.resolve()` in skills/index.ts). Keeping
+# them here is what stops "suivant" or "c'est fait" from meaning "advance the
+# recipe" when nobody is cooking.
+contexts:
+    cooking:
+        intents:
+            # "j'ai ajoute les oignons", "c'est fait", "etape suivante" — the
+            # cook narrates progress: remember it, start the step's timer and
+            # move the two panels on.
+            cookProgress:
+                starts:
+                    - j ai ajoute
+                    - j ai mis
+                    - j ai verse
+                    - j ai coupe
+                    - j ai melange
+                    - j ai termine
+                    - c est fait
+                    - c est bon
+                    - etape suivante
+                    - etape d apres
+                    - on passe a la suite
+                    - on passe a l etape
+                    - suivant
+                slots:
+                    - text
+
+            # "et ensuite ?", "on fait quoi maintenant ?", "ou on en est ?"
+            cookNext:
+                starts:
+                    - et ensuite
+                    - on fait quoi
+                    - c est quoi la suite
+                    - ou on en est
+                    - quelle etape
+                    - prochaine etape
+
+            # "j'ai fini", "c'est termine"
+            cookFinish:
+                starts:
+                    - j ai fini
+                    - c est termine
+                    - c est fini
+                    - on a fini
+                    - recette terminee
+                    - termine la recette
+                    - fin de la recette
+
 slots:
     plurial:
         type: 'synonym'
         filterFillingsWords: false
         keys:
             - plurial
+
+    nuance:
+        type: 'synonym'
+        filterFillingsWords: false
+        keys:
+            - slightly
+            - strongly
 
     deviceType:
         type: 'synonym'
@@ -390,6 +590,14 @@ synonyms:
         - tous
         - les
         - des
+
+    slightly:
+        - un peu
+        - un petit peu
+        - un tout petit peu
+
+    strongly:
+        - beaucoup
 
     house:
         - maison
