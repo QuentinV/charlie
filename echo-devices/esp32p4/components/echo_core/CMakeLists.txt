@@ -7,6 +7,10 @@
 idf_component_register(
     SRCS "echo_event_bus.cpp"
          "echo_storage.cpp"
+         "echo_heap.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES esp_event nvs_flash spiffs esp_partition
+    # "heap" is for the PSRAM-first allocators in echo_heap.cpp, "json" because
+    # that file installs the cJSON hooks that keep the bundle tree off the
+    # internal heap.
+    REQUIRES esp_event nvs_flash spiffs esp_partition heap json
 )

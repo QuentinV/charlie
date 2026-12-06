@@ -16,6 +16,7 @@
 
 #include "esp_log.h"
 
+#include "echo_heap.h"
 #include "echo_screen_internal.h"
 
 static const char *TAG = "es_bind";
@@ -26,7 +27,7 @@ static const char *TAG = "es_bind";
 static char *dup_range(const char *start, const char *end)
 {
     size_t len = (size_t)(end - start);
-    char  *out = (char *)malloc(len + 1);
+    char  *out = (char *)echo_malloc_psram(len + 1);
     if (out == NULL) {
         return NULL;
     }
@@ -77,7 +78,7 @@ esp_err_t es_bind_compile(const char *source, es_segment_t **out, uint16_t *coun
         return ESP_ERR_INVALID_SIZE;
     }
 
-    es_segment_t *list = (es_segment_t *)calloc(segments, sizeof(es_segment_t));
+    es_segment_t *list = (es_segment_t *)echo_calloc_psram(segments, sizeof(es_segment_t));
     if (list == NULL) {
         return ESP_ERR_NO_MEM;
     }
@@ -171,8 +172,8 @@ void es_bind_free(es_segment_t *segments, uint16_t count)
         return;
     }
     for (uint16_t i = 0; i < count; i++) {
-        free((void *)segments[i].text);
-        free((void *)segments[i].path);
+        echo_free_psram((void *)segments[i].text);
+        echo_free_psram((void *)segments[i].path);
     }
-    free(segments);
+    echo_free_psram(segments);
 }

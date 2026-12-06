@@ -18,6 +18,7 @@
 
 #include "esp_log.h"
 
+#include "echo_heap.h"
 #include "echo_screen_internal.h"
 
 static const char *TAG = "es_bundle";
@@ -264,7 +265,7 @@ static es_action_t *parse_action(const cJSON *obj, int depth)
         return NULL;
     }
 
-    es_action_t *a = (es_action_t *)calloc(1, sizeof(*a));
+    es_action_t *a = (es_action_t *)echo_calloc_psram(1, sizeof(*a));
     if (a == NULL) {
         return NULL;
     }
@@ -419,7 +420,12 @@ static es_node_t *parse_node(es_bundle_t *b, const cJSON *obj, int depth)
         return NULL;
     }
 
-    es_node_t *node = (es_node_t *)calloc(1, sizeof(*node));
+    /*
+     * One es_node_t (200-odd bytes) per widget, kept for as long as the bundle
+     * is live, and a live bundle is replaced only after its successor parsed:
+     * two trees coexist for the length of an update. PSRAM has room for both.
+     */
+    es_node_t *node = (es_node_t *)echo_calloc_psram(1, sizeof(*node));
     if (node == NULL) {
         return NULL;
     }
@@ -500,7 +506,7 @@ static void free_actions(es_action_t *a)
         es_action_t *next = a->next;
         free_actions(a->then_list);
         free_actions(a->else_list);
-        free(a);
+        echo_free_psram(a);
         a = next;
     }
 }
@@ -515,7 +521,7 @@ static void free_nodes(es_node_t *n)
         for (int ev = 0; ev < ES_EV_MAX; ev++) {
             free_actions(n->on[ev].first);
         }
-        free(n);
+        echo_free_psram(n);
         n = next;
     }
 }
@@ -531,11 +537,11 @@ void es_bundle_free(es_bundle_t *b)
             free_actions(b->pages[i].on[ev].first);
         }
     }
-    free(b->pages);
+    echo_free_psram(b->pages);
     if (b->json != NULL) {
         cJSON_Delete(b->json);
     }
-    free(b);
+    echo_free_psram(b);
 }
 
 /* --------------------------------------------------------------- the parser */
@@ -621,6 +627,12 @@ es_bundle_t *es_bundle_parse(const char *json, size_t len)
         ESP_LOGE(TAG, "bundle is %u bytes, limit is %d", (unsigned)len, ES_MAX_BUNDLE_BYTES);
         return NULL;
     }
+
+    /* ~5000 nodes and their duplicated keys for the kitchen template: keep them
+     * in PSRAM, or the parse leaves the internal heap so empty that the next
+     * fopen() cannot create its lock and newlib aborts the device (echo_heap.h). */
+    echo_json_prefer_psram();
+
     cJSON *root = cJSON_ParseWithLength(json, len);
     if (root == NULL) {
         ESP_LOGE(TAG, "bundle is not valid JSON");
@@ -645,7 +657,7 @@ es_bundle_t *es_bundle_parse(const char *json, size_t len)
         return NULL;
     }
 
-    es_bundle_t *b = (es_bundle_t *)calloc(1, sizeof(*b));
+    es_bundle_t *b = (es_bundle_t *)echo_calloc_psram(1, sizeof(*b));
     if (b == NULL) {
         cJSON_Delete(root);
         return NULL;
@@ -664,7 +676,7 @@ es_bundle_t *es_bundle_parse(const char *json, size_t len)
 
     const cJSON *defaults = cJSON_GetObjectItemCaseSensitive(root, "defaults");
 
-    b->pages = (es_page_t *)calloc(cJSON_GetArraySize(pages), sizeof(es_page_t));
+    b->pages = (es_page_t *)echo_calloc_psram(cJSON_GetArraySize(pages), sizeof(es_page_t));
     if (b->pages == NULL) {
         es_bundle_free(b);
         return NULL;

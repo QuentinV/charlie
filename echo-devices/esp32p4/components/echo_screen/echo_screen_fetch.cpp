@@ -17,6 +17,7 @@
 #include "sdkconfig.h"
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -211,6 +212,22 @@ static void save_cache(const char *json, size_t len)
     char        prev[96];
     snprintf(prev, sizeof(prev), "%s.prev", path);
 
+    /*
+     * The cache is a convenience, and the file I/O below is the one fragile step
+     * in this task: fopen() takes a newlib lock out of the internal heap, and
+     * newlib calls abort() when that allocation fails (locks.c, "if (!new_sem)
+     * abort()"), which panics the device. A bundle that could not be cached only
+     * costs one re-download after a reboot; a panic costs the session. So check
+     * the pool first and skip the write instead of gambling on it.
+     */
+    const size_t largest =
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (largest < 8192) {
+        ESP_LOGW(TAG, "bundle cache skipped, internal heap down to %u bytes",
+                 (unsigned)largest);
+        return;
+    }
+
     /* Keep the outgoing revision so a failed update never leaves the device
      * without a UI. */
     if (echo_storage_exists(path)) {
@@ -336,12 +353,15 @@ static void download_bundle(void)
 
     ESP_LOGI(TAG,
              "bundle rev %u installed (%u KB: %u ms fetch, %u ms parse, %u ms install, "
-             "%u ms cache)",
+             "%u ms cache; internal %u KB free / %u KB max, psram %u KB free)",
              (unsigned)rev, (unsigned)(length / 1024),
              (unsigned)((fetched - started) / 1000),
              (unsigned)((parsed - fetched) / 1000),
              (unsigned)((installed - parsed) / 1000),
-             (unsigned)((esp_timer_get_time() - installed) / 1000));
+             (unsigned)((esp_timer_get_time() - installed) / 1000),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }
 
 /* -------------------------------------------------------------- variables */

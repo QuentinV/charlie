@@ -481,7 +481,25 @@ device keeps rendering its previous revision).
 
 Memory: the parsed cJSON tree stays resident in PSRAM (~200–300 KB for a large
 bundle) and the render tree holds pointers into it, so page builds copy no
-strings. LVGL is built with `CONFIG_LV_USE_STDLIB_MALLOC` (CLIB) so widget trees
+strings. That has to be *enforced*, not assumed: with
+`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` a plain `malloc()` serves every
+block under 16 KB from internal RAM first, and a 35 KB bundle is a tree of
+~5000 nodes, each node plus its duplicated key a small block. The parser
+therefore installs cJSON hooks that allocate from PSRAM
+(`echo_json_prefer_psram()`), and every retained structure — `es_bundle_t`,
+`es_page_t`, `es_node_t`, `es_action_t`, compiled segments — comes from
+`echo_calloc_psram()` in `echo_heap.h`.
+
+This is not only about running out of RAM, it is about *how* running out looks:
+`fopen()` on the bundle cache takes a newlib lock from the internal heap, and
+newlib calls `abort()` when `xQueueCreateMutex()` returns NULL ("if (!new_sem)
+abort()" in `locks.c`). A tree that starved internal RAM used to panic the
+device one line after the parser logged a successful bundle. `save_cache()`
+now also skips the write when internal RAM has less than 8 KB in its largest
+block, because a missing cache costs one re-download while a panic costs the
+session.
+
+LVGL is built with `CONFIG_LV_USE_STDLIB_MALLOC` (CLIB) so widget trees
 allocate from PSRAM rather than a fixed pool.
 
 ## 9. Configuration
