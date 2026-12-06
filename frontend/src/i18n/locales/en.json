@@ -677,6 +677,8 @@
     "timers.ringing": "Time's up!",
     "timers.endsAt": "Ends at {{time}}",
     "timers.by": "Asked by {{user}}",
+    "timers.history": "Finished timers",
+    "timers.firedAt": "Rang at {{time}}",
     "timers.askByVoice": "Say “Charlie, set a 10 minute timer”",
     "timers.loadFailed": "Unable to load the timers.",
     "timers.createFailed": "Unable to start this timer.",

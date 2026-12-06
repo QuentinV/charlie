@@ -55,13 +55,18 @@ export function formatDurationShort(ms) {
     return `${s} s`;
 }
 
-/** Local clock time the timer ends at ("14:32"). */
-export function formatEndsAt(timer) {
-    if (!timer?.expiresAt) return '';
-    return new Date(timer.expiresAt).toLocaleTimeString([], {
+/** Local clock time of an epoch (ms) as "14:32". Empty when there is none. */
+export function formatClockTime(epochMs) {
+    if (!epochMs) return '';
+    return new Date(epochMs).toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
     });
+}
+
+/** Local clock time the timer ends at ("14:32"). */
+export function formatEndsAt(timer) {
+    return formatClockTime(timer?.expiresAt);
 }
 
 /** Live timers, soonest first (the API returns them in that order already). */

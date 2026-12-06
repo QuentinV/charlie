@@ -677,6 +677,8 @@
     "timers.ringing": "C'est l'heure !",
     "timers.endsAt": "Finit à {{time}}",
     "timers.by": "Demandé par {{user}}",
+    "timers.history": "Minuteurs terminés",
+    "timers.firedAt": "Sonné à {{time}}",
     "timers.askByVoice": "Dis « Charlie, mets un minuteur de 10 minutes »",
     "timers.loadFailed": "Impossible de charger les minuteurs.",
     "timers.createFailed": "Impossible de lancer ce minuteur.",

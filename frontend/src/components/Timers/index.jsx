@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { api, apiStrict } from '../../api/charlie';
 import { TimerForm } from './TimerForm';
 import { TimerList } from './TimerList';
+import { TimerHistory } from './TimerHistory';
 import { formatDurationShort, sortTimers } from './utils';
 
 /** The countdown tick: the browser redraws the remaining time itself, from the
@@ -31,13 +32,14 @@ const POLL_MS = 5000;
  *
  * Everything a timer *does* happens server-side: it lives in memory there
  * (`skills/timers/`) and, when it expires, Charlie announces it out loud on the
- * echo that asked for it. This page only shows the live ones, starts one with a
+ * echo that asked for it. This page shows the live ones (and the last rings), so
  * tap and cancels one — through the very same API the voice and the agent use
  * (`GET|POST /api/timers`, `DELETE /api/timers/:id`).
  */
 export const Timers = () => {
     const { t } = useTranslation();
     const [timers, setTimers] = useState([]);
+    const [finished, setFinished] = useState([]);
     const [now, setNow] = useState(() => Date.now());
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
@@ -46,6 +48,8 @@ export const Timers = () => {
 
     const apply = useCallback((res) => {
         if (res?.timers) setTimers(sortTimers(res.timers));
+        // The rings are already newest-first server-side; no sorting here.
+        if (res?.finished) setFinished(res.finished);
     }, []);
 
     const load = useCallback(
@@ -179,6 +183,7 @@ export const Timers = () => {
                             onCancel={cancel}
                         />
                     )}
+                    <TimerHistory timers={finished} />
                 </Box>
             </Paper>
 

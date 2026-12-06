@@ -4,11 +4,17 @@
  * The voice and the agent are the normal entry points; these routes exist so
  * the web UI and scripts can set, list and cancel a reminder too. Timers are in
  * memory: a restart drops them, and `GET /api/timers` then answers an empty list
- * (there is nothing to persist).
+ * (there is nothing to persist). The same route also returns `finished`, the
+ * last rings (`TIMER_HISTORY`), so the web UI can show a short history.
  */
 import { HttpError } from '../../errors';
 import { RestApis } from '../../types';
-import { cancelTimer, listTimers, newTimer } from './service';
+import {
+    cancelTimer,
+    lastFinishedTimers,
+    listTimers,
+    newTimer,
+} from './service';
 
 /** Accepted shapes: `{seconds}`, `{minutes}` or `{durationMs}`. */
 function bodyDurationMs(body: any): number | undefined {
@@ -28,8 +34,11 @@ function bodyDurationMs(body: any): number | undefined {
 const routes: RestApis = {
     timers: {
         get: {
-            handler: async () => ({ timers: listTimers() }),
-            description: 'List the live timers (in memory)',
+            handler: async () => ({
+                timers: listTimers(),
+                finished: lastFinishedTimers(),
+            }),
+            description: 'List the live timers and the last rings (in memory)',
         },
         post: {
             handler: async ({ body }) => {

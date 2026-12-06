@@ -80,7 +80,8 @@
         "cancelledNone": "Je n'ai pas trouvé ce minuteur.",
         "fired": "Ton minuteur de %{duration} est terminé.",
         "firedLabel": "Ton minuteur pour %{label} est terminé.",
-        "tooLong": "Un minuteur ne peut pas dépasser %{duration}."
+        "tooLong": "Un minuteur ne peut pas dépasser %{duration}.",
+        "firedTitle": "Minuteur"
     },
     "vision": {
         "none": "Je n'ai encore rien scanné. Utilise l'onglet Scan pour photographier un document.",

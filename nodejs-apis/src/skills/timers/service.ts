@@ -19,6 +19,7 @@
 import { randomUUID } from 'crypto';
 import { log } from '../../manager/services/activities';
 import { announce } from '../../echo/announce';
+import { sendPushNotifcation } from '../../core/notifications';
 import { t } from '../../tools/actions/langs';
 import { Timer } from '../../types';
 import {
@@ -68,6 +69,8 @@ export interface FinishedTimer {
     durationMs: number;
     /** Wall clock of the ring (`Date.now()`), printed as `- fini 12:34`. */
     firedAt: number;
+    /** Recognized speaker who set it, if any (the web UI shows it). */
+    user?: string;
 }
 
 /** Most recent first, bounded by `TIMER_HISTORY`. In memory, like the timers. */
@@ -124,8 +127,9 @@ function replaceByLabel(label?: string): string | undefined {
 
 /**
  * What the timer says when it rings: its label when it has one, its delay
- * otherwise. A failing announcement never propagates — a lost reminder must not
- * crash the process.
+ * otherwise. It is announced on the echo *and* pushed to every subscribed
+ * browser. A failing announcement or push never propagates — a lost reminder
+ * must not crash the process.
  */
 function fire(id: string): void {
     const runtime = timers.get(id);
@@ -141,7 +145,12 @@ function fire(id: string): void {
     // no echo is connected to hear it. Same lifetime as the timers (a restart
     // forgets), and only a timer that actually rang belongs here — a cancelled
     // one never happened as far as the cook is concerned.
-    finished.unshift({ label, durationMs, firedAt: Date.now() });
+    finished.unshift({
+        label,
+        durationMs,
+        firedAt: Date.now(),
+        ...(user ? { user } : {}),
+    });
     if (finished.length > TIMER_HISTORY) finished.length = TIMER_HISTORY;
 
     const message = label
@@ -155,6 +164,12 @@ function fire(id: string): void {
     // sentence (`echo/announce.ts`, `echo/chime.ts`).
     void announce(text, { echoIp, chime: true }).catch((e) =>
         console.log('[timers] announcement failed:', e)
+    );
+
+    // Push with the same sentence the echo speaks. `sendPushNotifcation` is a
+    // no-op without VAPID config, so an unconfigured install is unaffected.
+    void sendPushNotifcation({ title: t('timer.firedTitle'), body: text }).catch(
+        () => undefined
     );
 }
 

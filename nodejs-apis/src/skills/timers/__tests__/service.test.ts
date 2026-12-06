@@ -1,4 +1,5 @@
 import { announce } from '../../../echo/announce';
+import { sendPushNotifcation } from '../../../core/notifications';
 import { MAX_TIMER_MS } from '../service.logic';
 import {
     cancelTimer,
@@ -15,8 +16,14 @@ jest.mock('../../../echo/announce', () => ({
 jest.mock('../../../manager/services/activities', () => ({
     log: jest.fn(async () => undefined),
 }));
+jest.mock('../../../core/notifications', () => ({
+    sendPushNotifcation: jest.fn(async () => undefined),
+}));
 
 const mockAnnounce = announce as jest.MockedFunction<typeof announce>;
+const mockPush = sendPushNotifcation as jest.MockedFunction<
+    typeof sendPushNotifcation
+>;
 
 /** The message announced by the first ring. */
 const announced = () => mockAnnounce.mock.calls[0]?.[0] as string;
@@ -25,6 +32,7 @@ describe('timers', () => {
     beforeEach(() => {
         jest.useFakeTimers();
         mockAnnounce.mockClear();
+        mockPush.mockClear();
         resetTimersForTest();
     });
 
@@ -83,6 +91,18 @@ describe('timers', () => {
         jest.advanceTimersByTime(30000);
 
         expect(announced()).toContain('pates');
+    });
+
+    test('pushes the ring to subscribed browsers with the same sentence', () => {
+        newTimer({ durationMs: 60000, label: 'pates' });
+        expect(mockPush).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(60000);
+
+        expect(mockPush).toHaveBeenCalledTimes(1);
+        const notification = mockPush.mock.calls[0]?.[0];
+        expect(notification?.title).toBeTruthy();
+        expect(notification?.body).toContain('pates');
     });
 
     test('a labelled timer replaces the previous one of the same label', () => {
@@ -155,12 +175,17 @@ describe('timers', () => {
     });
 
     test('keeps what rang for the kitchen panel, most recent first', () => {
-        newTimer({ durationMs: 600000, label: 'Pates' });
+        newTimer({ durationMs: 600000, label: 'Pates', user: 'Quentin' });
 
         jest.advanceTimersByTime(600000);
 
         expect(lastFinishedTimers()).toEqual([
-            { label: 'Pates', durationMs: 600000, firedAt: expect.any(Number) },
+            {
+                label: 'Pates',
+                durationMs: 600000,
+                firedAt: expect.any(Number),
+                user: 'Quentin',
+            },
         ]);
     });
 
