@@ -12,7 +12,9 @@
 idf_component_register(
     SRCS "echo_audio.cpp" "echo_audio_codec.cpp" "echo_audio_i2c_ctrl.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES echo_core esp_timer esp_driver_gpio esp_driver_i2s esp_driver_i2c
+    # nvs_flash stores the runtime speaker volume (echo_audio.cpp, guarded by
+    # CONFIG_ECHO_AUDIO_VOLUME_PERSIST).
+    REQUIRES echo_core esp_timer nvs_flash esp_driver_gpio esp_driver_i2s esp_driver_i2c
     # `driver` provides the legacy driver/i2c.h header the display driver installs
     # the shared port with; esp_driver_i2c alone does not expose it.
     PRIV_REQUIRES driver "espressif__esp_codec_dev"

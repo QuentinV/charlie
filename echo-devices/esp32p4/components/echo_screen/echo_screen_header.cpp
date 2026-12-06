@@ -27,6 +27,7 @@
  * service hook runs on the UI task under the LVGL lock.
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,6 +37,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 
+#include "echo_audio.h"
 #include "echo_events.h"
 #include "echo_ha.h"
 #include "echo_screen_internal.h"
@@ -59,6 +61,17 @@ LV_FONT_DECLARE(echo_font_28);
 #define HEADER_ANSWER_PAD 8  /* keeps the answer off the clock and the state */
 #define HEADER_DOT_PX     10
 #define HEADER_DOT_GAP    8
+
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+/* Volume stepper, sitting just right of the clock. The band itself is not
+ * clickable, so only these two buttons take a tap; a touch anywhere else in the
+ * band still passes through to the page. */
+#define HEADER_VOL_GAP        24  /* air between the clock and the stepper     */
+#define HEADER_VOL_BTN        34  /* square - / + buttons                      */
+#define HEADER_VOL_BTN_RADIUS 8
+#define HEADER_VOL_VALUE_W    44  /* wide enough for "100"                     */
+#define HEADER_VOL_STEP       CONFIG_ECHO_SCREEN_HEADER_VOLUME_STEP
+#endif
 
 /* A glance surface, not a transcript: the answer is cleared after this long. */
 #define HEADER_ANSWER_MS  CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS
@@ -116,6 +129,14 @@ static struct {
     lv_obj_t *answer;
     lv_obj_t *dot;
     lv_obj_t *status;
+
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+    lv_obj_t *vol_box;
+    lv_obj_t *vol_minus;
+    lv_obj_t *vol_label;
+    lv_obj_t *vol_plus;
+    int       vol_shown;   /* value the label currently shows, or -1 */
+#endif
 
     /* What the labels currently say: a label write invalidates its area, so the
      * tick only writes on a real change (the clock changes once a minute). */
@@ -281,11 +302,62 @@ static void header_apply_theme(es_bundle_t *b)
     lv_obj_set_style_text_color(s_header.status, muted, 0);
     lv_obj_set_style_bg_color(s_header.dot, accent, 0);
 
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+    if (s_header.vol_minus != NULL) {
+        /* The -/+ chips take the accent; their glyph is drawn in the band's own
+         * colour so it stays readable against the chip. */
+        lv_obj_set_style_bg_color(s_header.vol_minus, accent, 0);
+        lv_obj_set_style_bg_color(s_header.vol_plus, accent, 0);
+        lv_obj_set_style_text_color(s_header.vol_label, text, 0);
+        lv_obj_t *lm = lv_obj_get_child(s_header.vol_minus, 0);
+        lv_obj_t *lp = lv_obj_get_child(s_header.vol_plus, 0);
+        if (lm != NULL) {
+            lv_obj_set_style_text_color(lm, bg, 0);
+        }
+        if (lp != NULL) {
+            lv_obj_set_style_text_color(lp, bg, 0);
+        }
+    }
+#endif
+
     /* Remember the two shades the tick cannot take from the bundle each time:
      * the muted dot needs no shift, and no token carries an accent dim. */
     s_header.col_accent = accent;
     s_header.col_muted  = muted;
 }
+
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+/* Refresh the value label from the audio layer, so the label follows a change
+ * made from anywhere. Called from the tick and from the button callbacks. */
+static void header_vol_update(void)
+{
+    if (s_header.vol_label == NULL) {
+        return;
+    }
+    const int v = echo_audio_get_volume();
+    if (v == s_header.vol_shown) {
+        return;
+    }
+    s_header.vol_shown = v;
+    lv_label_set_text_fmt(s_header.vol_label, "%d", v);
+}
+
+/* A - / + tap: move the volume one step (clamped) and let echo_audio apply and
+ * store it. The band is a glance surface, so the number is the whole feedback. */
+static void header_vol_cb(lv_event_t *e)
+{
+    const int delta = (int)(intptr_t)lv_event_get_user_data(e);
+    int v = echo_audio_get_volume() + delta * HEADER_VOL_STEP;
+    if (v < 0) {
+        v = 0;
+    } else if (v > 100) {
+        v = 100;
+    }
+    (void)echo_audio_set_volume(v);
+    header_vol_update();
+    ESP_LOGI(TAG, "volume %d", v);
+}
+#endif /* CONFIG_ECHO_SCREEN_HEADER_VOLUME */
 
 /* Build the band once. Called from the tick, so every LVGL call is on the UI
  * task; flush the default display first because render leaves it wherever the
@@ -329,6 +401,49 @@ static void header_build(void)
     lv_obj_set_style_text_font(clock, &echo_font_28, 0);
     lv_label_set_text(clock, "");
 
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+    /* Volume stepper: right of the clock, offset by a margin so it reads as its
+     * own control rather than part of the time. The band is not clickable, so
+     * only these two buttons take a tap; the rest of the band still passes the
+     * touch through to the page. */
+    lv_obj_t *vol = lv_obj_create(box);
+    lv_obj_remove_style_all(vol);
+    lv_obj_set_scrollable(vol, false);
+    lv_obj_set_clickable(vol, false);
+    lv_obj_set_size(vol, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(vol, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(vol, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_left(vol, HEADER_VOL_GAP, 0);
+    lv_obj_set_style_pad_column(vol, 6, 0);
+
+    lv_obj_t *minus = lv_button_create(vol);
+    lv_obj_set_size(minus, HEADER_VOL_BTN, HEADER_VOL_BTN);
+    lv_obj_set_style_radius(minus, HEADER_VOL_BTN_RADIUS, 0);
+    lv_obj_set_style_shadow_width(minus, 0, 0);
+    lv_obj_t *minus_l = lv_label_create(minus);
+    lv_obj_set_style_text_font(minus_l, &echo_font_20, 0);
+    lv_label_set_text(minus_l, "-");
+    lv_obj_center(minus_l);
+    lv_obj_add_event_cb(minus, header_vol_cb, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
+
+    lv_obj_t *vol_value = lv_label_create(vol);
+    lv_obj_set_style_text_font(vol_value, &echo_font_20, 0);
+    lv_obj_set_width(vol_value, HEADER_VOL_VALUE_W);
+    lv_obj_set_style_text_align(vol_value, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(vol_value, "");
+
+    lv_obj_t *plus = lv_button_create(vol);
+    lv_obj_set_size(plus, HEADER_VOL_BTN, HEADER_VOL_BTN);
+    lv_obj_set_style_radius(plus, HEADER_VOL_BTN_RADIUS, 0);
+    lv_obj_set_style_shadow_width(plus, 0, 0);
+    lv_obj_t *plus_l = lv_label_create(plus);
+    lv_obj_set_style_text_font(plus_l, &echo_font_20, 0);
+    lv_label_set_text(plus_l, "+");
+    lv_obj_center(plus_l);
+    lv_obj_add_event_cb(plus, header_vol_cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
+#endif
+
     /* The answer is the only growing item: the clock and the state keep the
      * corners, and the middle is what a glance lands on. */
     lv_obj_t *answer = lv_label_create(box);
@@ -366,6 +481,13 @@ static void header_build(void)
     s_header.answer = answer;
     s_header.dot    = dot;
     s_header.status = status;
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+    s_header.vol_box   = vol;
+    s_header.vol_minus = minus;
+    s_header.vol_label = vol_value;
+    s_header.vol_plus  = plus;
+    s_header.vol_shown = -1; /* force the first label write */
+#endif
     s_header.clock_text[0]  = '\0';
     s_header.answer_text[0] = '\0';
     s_header.level = 0xFF; /* force the first write */
@@ -373,6 +495,9 @@ static void header_build(void)
     header_apply_theme(es_bundle());
     s_header.theme = es_bundle();
     s_header.theme_rev = es_bundle() != NULL ? es_bundle()->rev : 0;
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+    header_vol_update();
+#endif
 
     if (prev != NULL) {
         lv_display_set_default(prev);
@@ -507,6 +632,9 @@ void es_header_tick(void)
     header_set_clock();
     header_set_answer();
     header_set_status();
+#if CONFIG_ECHO_SCREEN_HEADER_VOLUME
+    header_vol_update();
+#endif
 }
 
 int32_t es_header_reserve_px(void)

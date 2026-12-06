@@ -112,6 +112,21 @@ esp_err_t echo_audio_play_end(void);
  */
 esp_err_t echo_audio_play_tone(uint16_t freq_hz, uint32_t duration_ms);
 
+/**
+ * @brief Set the speaker output volume (0-100).
+ *
+ * Safe to call from any task and never blocks: the value is stored and applied
+ * to the codec the next time the audio path owns it (within one capture frame
+ * while idle, or on the next chunk of a reply that is playing). Out-of-range
+ * values are clamped. With CONFIG_ECHO_AUDIO_VOLUME_PERSIST the value is written
+ * to NVS so it survives a reboot; CONFIG_ECHO_AUDIO_SPEAKER_VOLUME is the
+ * factory default used before anything has been stored.
+ */
+esp_err_t echo_audio_set_volume(int volume_0_100);
+
+/** @brief Current speaker volume, 0-100. */
+int echo_audio_get_volume(void);
+
 /** @brief True while a playback turn is running. */
 bool echo_audio_playback_active(void);
 

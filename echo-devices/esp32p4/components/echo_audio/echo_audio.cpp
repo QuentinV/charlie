@@ -34,6 +34,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
 
 #include "echo_audio_internal.h"
 
@@ -88,7 +89,10 @@ static struct {
     TaskHandle_t play_task;
 
     volatile bool preroll_pending;   /* flush the pre-roll on the next frame   */
-} s_audio;
+
+    int           volume;            /* desired speaker volume, 0-100          */
+    volatile bool volume_dirty;      /* set when volume must reach the codec   */
+} s_audio = { .volume = CONFIG_ECHO_AUDIO_SPEAKER_VOLUME };
 
 #if CONFIG_ECHO_AUDIO_CHANNEL_DIAG
 /* One-shot per-channel level check: confirms which I2S slot carries the mic. */
@@ -97,6 +101,59 @@ static uint64_t s_diag_r_sumsq;
 static uint32_t s_diag_frames;
 static bool     s_diag_done;
 #endif
+
+/* ------------------------------------------------------------------------- */
+/* speaker volume                                                            */
+/* ------------------------------------------------------------------------- */
+
+/* The level the user wants, 0-100, applied on the codec's own schedule: the UI
+ * never waits for the I/O lock (a playback turn holds it for seconds). The value
+ * lives here so the header control, the audio tasks and the getter all read the
+ * same number. */
+
+#if CONFIG_ECHO_AUDIO_VOLUME_PERSIST
+#define VOL_NVS_NAMESPACE "echo_audio"
+#define VOL_NVS_KEY       "spk_vol"
+
+/* Last stored level, or -1 when nothing valid is there (fresh device / bad
+ * value), so the caller can fall back to the Kconfig default. */
+static int volume_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(VOL_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return -1;
+    }
+    const esp_err_t err = nvs_get_u8(h, VOL_NVS_KEY, &v);
+    nvs_close(h);
+    return (err == ESP_OK && v <= 100) ? (int)v : -1;
+}
+
+static void volume_save(int v)
+{
+    nvs_handle_t h;
+    if (nvs_open(VOL_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_u8(h, VOL_NVS_KEY, (uint8_t)v) == ESP_OK) {
+        (void)nvs_commit(h);
+    }
+    nvs_close(h);
+}
+#else
+static int  volume_load(void) { return -1; }
+static void volume_save(int v) { (void)v; }
+#endif /* CONFIG_ECHO_AUDIO_VOLUME_PERSIST */
+
+/* Push a pending change to the codec. The caller holds s_audio.io_lock, so this
+ * never races the codec open/close path. */
+static void volume_apply_locked(void)
+{
+    if (s_audio.volume_dirty) {
+        echo_audio_platform_set_volume(s_audio.volume);
+        s_audio.volume_dirty = false;
+    }
+}
 
 /* Wake-word pre-roll: a rolling window of the most recent microphone audio,
  * sent ahead of the live utterance when the wake word fires. It mirrors the
@@ -169,6 +226,7 @@ static void capture_task(void *arg)
     while (true) {
         /* The I/O lock also parks this task for the whole of a playback turn. */
         xSemaphoreTake(s_audio.io_lock, portMAX_DELAY);
+        volume_apply_locked();
         /* Only (re)open when the codec is not already at the capture rate: a
          * playback turn leaves it at the TTS rate, so this is a no-op in the
          * steady state and the open path is never re-entered every iteration. */
@@ -315,6 +373,7 @@ static void playback_task(void *arg)
             /* Start a turn: take the I/O lock for its whole duration so the
              * capture task cannot flip the codec rate underneath us. */
             xSemaphoreTake(s_audio.io_lock, portMAX_DELAY);
+            volume_apply_locked();
             const uint32_t rate = s_audio.tx_rate ? s_audio.tx_rate : DEFAULT_TTS_RATE_HZ;
             if (echo_audio_platform_open(rate) != ESP_OK) {
                 xSemaphoreGive(s_audio.io_lock);
@@ -331,6 +390,7 @@ static void playback_task(void *arg)
         }
 
         if (got > 0) {
+            volume_apply_locked();   /* follow a change made mid-turn */
             (void)echo_audio_platform_write(stereo, got / (2 * sizeof(int16_t)));
             continue;
         }
@@ -369,6 +429,13 @@ esp_err_t echo_audio_init(void)
 
     esp_err_t err = echo_audio_platform_init();
     s_audio.ready = (err == ESP_OK);
+
+    /* Prefer the persisted level over the factory Kconfig value. The codec is not
+     * open yet, so this only records the value; the first open applies it. */
+    const int stored = volume_load();
+    s_audio.volume = (stored >= 0) ? stored : CONFIG_ECHO_AUDIO_SPEAKER_VOLUME;
+    echo_audio_platform_set_volume(s_audio.volume);
+    s_audio.volume_dirty = false;
     return err;
 }
 
@@ -614,6 +681,37 @@ bool echo_audio_playback_active(void)
     return s_audio.playback_active;
 }
 
+esp_err_t echo_audio_set_volume(int volume_0_100)
+{
+    if (!s_audio.inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (volume_0_100 < 0) {
+        volume_0_100 = 0;
+    } else if (volume_0_100 > 100) {
+        volume_0_100 = 100;
+    }
+    if (volume_0_100 == s_audio.volume) {
+        return ESP_OK;
+    }
+    s_audio.volume = volume_0_100;
+    s_audio.volume_dirty = true;
+    /* Apply now when the audio path is idle; otherwise the capture or playback
+     * task picks the change up on its next lock hold. Never block the caller. */
+    if (s_audio.io_lock != NULL &&
+        xSemaphoreTake(s_audio.io_lock, 0) == pdTRUE) {
+        volume_apply_locked();
+        xSemaphoreGive(s_audio.io_lock);
+    }
+    volume_save(s_audio.volume);
+    return ESP_OK;
+}
+
+int echo_audio_get_volume(void)
+{
+    return s_audio.volume;
+}
+
 void echo_audio_pa_enable(bool on)
 {
     echo_audio_platform_pa(on);
@@ -633,6 +731,8 @@ esp_err_t echo_audio_play(const int16_t *pcm, size_t samples, uint32_t sample_ra
 esp_err_t echo_audio_play_end(void) { return ESP_OK; }
 esp_err_t echo_audio_play_tone(uint16_t freq_hz, uint32_t duration_ms) { (void)freq_hz; (void)duration_ms; return ESP_ERR_INVALID_STATE; }
 bool      echo_audio_playback_active(void) { return false; }
+esp_err_t echo_audio_set_volume(int volume_0_100) { (void)volume_0_100; return ESP_ERR_INVALID_STATE; }
+int       echo_audio_get_volume(void) { return 0; }
 void      echo_audio_pa_enable(bool on) { (void)on; }
 
 #endif /* CONFIG_ECHO_AUDIO_ENABLED */

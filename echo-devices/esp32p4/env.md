@@ -86,6 +86,9 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_SCREEN_HEADER_ENABLED` | Sticky header on the 10.1" panel: clock, Charlie's state, last answer (`echo_screen_header.cpp`) | `y` | no band; pages start at the top of the panel again, and `core.charlie.*` is not registered |
 | `CONFIG_ECHO_SCREEN_HEADER_HEIGHT` | Height of that band | `56` | — (reserved on every page as top padding) |
 | `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` | How long a server answer stays in the band | `8000` | `1000` = a glance only: the text clears about as fast as it appeared |
+| `CONFIG_ECHO_SCREEN_HEADER_VOLUME` | Speaker-volume stepper in that band: `-` / value / `+` right of the clock (`echo_screen_header.cpp` → `echo_audio_set_volume()`) | `y` | no stepper; the level is whatever `CONFIG_ECHO_AUDIO_SPEAKER_VOLUME`/NVS holds |
+| `CONFIG_ECHO_SCREEN_HEADER_VOLUME_STEP` | Volume change per tap on that stepper | `5` | `1` = finest, `25` = a quarter of the range per tap |
+| `CONFIG_ECHO_AUDIO_VOLUME_PERSIST` | Remember the runtime speaker volume in NVS (`echo_audio`, key `spk_vol`) | `y` | the level resets to `CONFIG_ECHO_AUDIO_SPEAKER_VOLUME` on every boot |
 | `CONFIG_ECHO_VOICE_PROCESSING_MAX_MS` | How long the band reports "waiting for the reply" after an utterance is sent | `20000` | `1000`/`120000` = the two ends: give up early, or keep the state for two minutes. Display only — a late reply is still played |
 
 > `echo_core` (event bus, NVS, SPIFFS) and `echo_ui` (LVGL) are always compiled.

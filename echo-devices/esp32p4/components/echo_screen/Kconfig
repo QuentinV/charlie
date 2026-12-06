@@ -81,4 +81,22 @@ menu "Echo screen bundles"
             one line, for this long and then cleared: the band is a glance
             surface, not a transcript.
 
+    config ECHO_SCREEN_HEADER_VOLUME
+        bool "Volume control in the 10.1-inch header"
+        default y
+        depends on ECHO_SCREEN_HEADER_ENABLED && ECHO_AUDIO_ENABLED
+        help
+            Adds a small "-/value/+" stepper just right of the clock in the
+            header band, so the speaker volume can be changed from the panel.
+            The value is applied live and (with CONFIG_ECHO_AUDIO_VOLUME_PERSIST)
+            kept across reboots.
+
+    config ECHO_SCREEN_HEADER_VOLUME_STEP
+        int "Volume step per tap"
+        range 1 25
+        default 5
+        depends on ECHO_SCREEN_HEADER_VOLUME
+        help
+            How much one tap on the header's - / + buttons changes the volume.
+
 endmenu

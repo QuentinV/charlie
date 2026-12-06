@@ -284,8 +284,9 @@ out they do not exist, so a template that binds them renders the literal
 ### The 10.1-inch sticky header
 
 The 10.1" panel carries a band that survives every page swap: the clock on the
-left, Charlie's state and a coloured dot on the right, and the last answer in the
-middle. It is built on the display's top layer
+left, a speaker-volume stepper just right of it, Charlie's state and a coloured
+dot on the right, and the last answer in the middle. It is built on the display's
+top layer
 (`lv_display_get_layer_top()`), not inside a page, because `es_render_page()`
 gives every page its own LVGL screen and pages are swapped with
 `lv_screen_load()` — anything living on a page goes away with it.
@@ -313,7 +314,19 @@ Behaviour worth knowing:
   not 1280.
 * **It does not eat taps.** The band is not clickable, so a touch inside it goes
   to whatever sits below that point on the page (there is nothing there: the
-  band's height is empty padding).
+  band's height is empty padding) — the two volume buttons are the only clickable
+  widgets in the band.
+* **The volume stepper changes the speaker live.** A `-` / value / `+` chip sits
+  just right of the clock (24 px gap) and moves the speaker volume by
+  `CONFIG_ECHO_SCREEN_HEADER_VOLUME_STEP` (5) per tap, clamped to 0-100. It calls
+  `echo_audio_set_volume()`, which never blocks: the value is stored and applied
+  on the codec's next I/O-lock hold (within one capture frame while idle, on the
+  next chunk of a reply that is playing), so a tap cannot stall the UI behind a
+  multi-second playback turn. The level is written to NVS
+  (`CONFIG_ECHO_AUDIO_VOLUME_PERSIST`, namespace `echo_audio` key `spk_vol`) and
+  survives a reboot; `CONFIG_ECHO_AUDIO_SPEAKER_VOLUME` (70) is the factory
+  default used until a level has been stored. The whole control is compiled out
+  with `CONFIG_ECHO_SCREEN_HEADER_VOLUME` (which needs `ECHO_AUDIO_ENABLED`).
 * **The answer expires.** The server's `feedback` text is clipped to one line
   (56 characters, `...` when longer), whitespace runs collapsed, and cleared after
   `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` (8 s). Text on the server's other
@@ -514,6 +527,8 @@ allocate from PSRAM rather than a fixed pool.
 | `CONFIG_ECHO_SCREEN_HEADER_ENABLED` | `y` | Sticky header on the 10.1" panel (clock, state, last answer). |
 | `CONFIG_ECHO_SCREEN_HEADER_HEIGHT` | `56` | Height of that band, px; reserved as top padding on every page. |
 | `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` | `8000` | How long a server answer stays in the band. |
+| `CONFIG_ECHO_SCREEN_HEADER_VOLUME` | `y` | Volume stepper in the band (needs `ECHO_AUDIO_ENABLED`). |
+| `CONFIG_ECHO_SCREEN_HEADER_VOLUME_STEP` | `5` | Volume change per tap on that stepper. |
 
 The server address comes from the `echo_ha` configuration; the device sends its
 MAC in the `X-Echo-Mac` header on every request. v1 has no shared secret.

@@ -99,6 +99,15 @@ menu "echo_audio"
         default 70
         depends on ECHO_AUDIO_ENABLED
 
+    config ECHO_AUDIO_VOLUME_PERSIST
+        bool "Remember the speaker volume across reboots"
+        default y
+        depends on ECHO_AUDIO_ENABLED
+        help
+            Stores the last volume set at runtime (the 10.1-inch header control)
+            in NVS, so it survives a reboot. CONFIG_ECHO_AUDIO_SPEAKER_VOLUME is
+            the factory value used until a level has been stored.
+
     # --- Capture quality (ES8311 ADC) -----------------------------------------
     # The listener runs in an unknown room, so the capture chain aims for a
     # stable, well-leveled 16 kHz mono signal rather than a single fixed gain:
