@@ -21,14 +21,15 @@ menu "Echo kitchen screen"
             echo_ha component.
 
     config ECHO_SCREEN_DATA_REFRESH_MS
-        int "Recipe library refresh interval (ms)"
+        int "REST task wake interval (ms)"
         default 20000
         range 2000 600000
         depends on ECHO_SCREEN_ENABLED
         help
-            How often the REST task re-reads the recipe library from Charlie.
-            The list changes rarely, so 20 s is plenty; a tap on "Rafraichir"
-            refreshes immediately.
+            How often the REST task wakes on its own to re-check its queue and
+            the Charlie link. It does not drive a background refresh: the recipe
+            library is read when its page is opened (or on "Rafraichir"), and the
+            shopping list polls from its own page.
 
     config ECHO_SCREEN_RECIPES_LIMIT
         int "Recipes fetched from the library"

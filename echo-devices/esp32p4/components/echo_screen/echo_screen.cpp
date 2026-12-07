@@ -47,6 +47,9 @@ static bool          s_initialised;
 static uint8_t   s_shop_seen;    /*!< Page at the previous UI sample.  */
 static uint32_t  s_shop_next_ms; /*!< When the next shopping poll is due. */
 
+/* The recipe library: read once on entering the page, never polled. */
+static uint8_t   s_recipes_seen; /*!< Page at the previous UI sample.  */
+
 /* ------------------------------------------------------------- navigation */
 
 void es_nav_post(es_nav_kind_t kind, int arg)
@@ -116,7 +119,14 @@ static void service_hook(void *ctx)
             s_shop_next_ms = now + (uint32_t)CONFIG_ECHO_SCREEN_SHOPPING_REFRESH;
         }
     }
+
+    /* The recipe library is read once, when its page comes on screen — no poll.
+     * A tap on "Rafraichir" refreshes it on demand. */
+    if (page == ES_PAGE_RECIPES && s_recipes_seen != ES_PAGE_RECIPES) {
+        (void)es_data_recipes_refresh();
+    }
     s_shop_seen = page;
+    s_recipes_seen = page;
 }
 
 /* --------------------------------------------------------------- gestures */

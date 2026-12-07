@@ -338,7 +338,7 @@ static void post_json(const char *path, const char *body)
 static void rest_task(void *arg)
 {
     (void)arg;
-    bool pending_recipes = true;
+    bool pending_recipes = false; /* set by a page entry, "Rafraichir" or an open */
 
     while (true) {
         es_req_t req;
@@ -397,10 +397,10 @@ static void rest_task(void *arg)
         if (wait < 1000u) {
             wait = 1000u;
         }
-        /* A wake carries a request; a timeout is the periodic refresh. */
-        if (xSemaphoreTake(s_wake, pdMS_TO_TICKS(wait)) != pdTRUE) {
-            pending_recipes = true;
-        }
+        /* A wake carries a request; a timeout is only a safety re-check now —
+         * the recipe library is fetched when its page is opened (or on
+         * "Rafraichir"), not on a timer. */
+        (void)xSemaphoreTake(s_wake, pdMS_TO_TICKS(wait));
     }
 }
 
