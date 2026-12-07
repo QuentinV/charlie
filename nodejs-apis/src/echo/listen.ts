@@ -13,7 +13,7 @@ import { logEcho } from './logs';
 import {
     clearScreenUpdatesForIp,
     startScreenUpdatesForIp,
-} from './screensUpdates';
+} from './dashboard/screensUpdates';
 import {
     decodeEchoId,
     normalizeIp,

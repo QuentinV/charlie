@@ -1,7 +1,7 @@
 import { shortDuration } from '../../skills/cook/steps';
 import { lastFinishedTimers, listTimers } from '../../skills/timers/service';
 import { getSession } from '../cook/session';
-import { loadDevice, resolveDeviceProperty } from '../screensUpdates';
+import { loadDevice, resolveDeviceProperty } from '../dashboard/screensUpdates';
 
 /**
  * Resolve `external.*` variables for the device's pull API.

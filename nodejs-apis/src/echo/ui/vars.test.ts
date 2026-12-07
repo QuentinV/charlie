@@ -1,9 +1,9 @@
-import { loadDevice, resolveDeviceProperty } from '../screensUpdates';
+import { loadDevice, resolveDeviceProperty } from '../dashboard/screensUpdates';
 import { clockHms, clockOf, parseDeviceVarPath, resolveVars, timerValues } from './vars';
 import { openSession, resetCookForTest } from '../cook/session';
 import { renderCookBundle } from './templates/cook';
 
-jest.mock('../screensUpdates', () => ({
+jest.mock('../dashboard/screensUpdates', () => ({
     loadDevice: jest.fn(),
     resolveDeviceProperty: jest.fn(),
 }));
