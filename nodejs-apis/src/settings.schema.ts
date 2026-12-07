@@ -1,6 +1,17 @@
 import { JSONSchema7 } from 'json-schema';
 
-const schema: JSONSchema7 = {
+/**
+ * The settings schema extends plain JSON Schema with UI-only keys (`tags`)
+ * that the frontend uses to group the settings form. Declaring them here keeps
+ * the typed literal valid instead of tripping JSONSchema7's excess-property
+ * check on every entry.
+ */
+type SettingSchema = JSONSchema7 & {
+    tags?: string[];
+    properties?: { [key: string]: SettingSchema };
+};
+
+const schema: SettingSchema = {
     title: 'Feature Settings',
     type: 'object',
     properties: {
@@ -13,6 +24,13 @@ const schema: JSONSchema7 = {
             type: 'boolean',
             title: 'Login and API token protection (managed in Security below)',
             readOnly: true,
+            tags: ['Security'],
+        },
+        'auth.trustLan': {
+            type: 'boolean',
+            title: 'Treat the local network as signed in',
+            description:
+                'Requests from a private/LAN address skip the token gate for the data API, so devices and the LAN browser keep working when protection is on. Off = the local network also needs a token. Account and token management always require a sign-in.',
             tags: ['Security'],
         },
         'echos.menu.enabled': {

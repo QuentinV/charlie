@@ -100,7 +100,7 @@ describe('cooking session', () => {
         expect(getSession(MAC)).toBeUndefined();
     });
 
-    it('hands the template the recipe it is cooking', () => {
+    it('exposes the recipe it is cooking', () => {
         openSession(MAC, record(['a', 'b']), START);
         const recipe = activeRecipe(getSession(MAC));
         expect(recipe?.id).toBe('r1');

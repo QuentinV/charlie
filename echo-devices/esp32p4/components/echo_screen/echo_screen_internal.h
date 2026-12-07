@@ -1,416 +1,232 @@
 /*
- * Internal model of a parsed screen bundle.
+ * Internal model and cross-file API of the Echo-Cook kitchen screen.
  *
- * The bundle's cJSON tree is kept alive in PSRAM for as long as the bundle is
- * loaded; every `es_*` structure below points into it rather than copying
- * strings. A page build is therefore a pure pointer walk, and a variable update
- * only touches the widgets bound to that variable.
+ * The UI is built in C++ now: no JSON bundle is pulled from Charlie. The panel
+ * keeps a small in-RAM model (timers, recipe library, the shopping list, the
+ * active cooking session) that four provider paths feed —
  *
- * Nothing in this header is public: echo_screen.h is the only API the rest of
- * the firmware sees.
+ *   timers   the WebSocket push (ECHO_EVT_TIMERS), parsed by echo_ha
+ *   recipes  the REST API (GET /api/recipes)
+ *   shopping the REST API (GET /api/shopping, read-only)
+ *   active   the cooking session (REST / cook.* actions)
+ *
+ * Every write raises a revision counter; the UI task (the echo_ui service hook)
+ * notices the change and rewrites only the labels that moved. Writes never touch
+ * LVGL: they come from the event-loop task (WebSocket, gestures) or the REST
+ * task and only touch the model under a mutex.
  */
 #pragma once
 
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 
-#include "cJSON.h"
-#include "lvgl.h"
-
 #include "esp_err.h"
+#include "lvgl.h"
 
 #include "echo_events.h"
 #include "echo_screen.h"
-#include "echo_screen_schema.h"
 
-/* ---------------------------------------------------------------- constants */
+/* ------------------------------------------------------------------- limits */
 
-/** Longest variable path the store keeps, including the NUL. */
-#ifndef ES_VAR_PATH_MAX
-#define ES_VAR_PATH_MAX 64
-#endif
+#define ES_TIMER_MAX   6  /*!< Timer cards the rack can show.               */
+#define ES_RECIPE_MAX  12 /*!< Recipe rows the library page holds.          */
+#define ES_STEP_MAX    24 /*!< Steps of the active recipe kept in RAM.      */
+#define ES_ING_MAX     24 /*!< Ingredient lines kept for the 3.5" panel.    */
+#define ES_SHOP_MAX    32 /*!< Shopping rows the list page holds.           */
 
-/** Longest variable value the store keeps, including the NUL. */
-#ifndef ES_VAR_VALUE_MAX
-#define ES_VAR_VALUE_MAX 96
-#endif
+#define ES_LABEL_MAX    32
+#define ES_ID_MAX       41
+#define ES_TITLE_MAX    64
+#define ES_SUMMARY_MAX  96
+#define ES_STEP_TEXT_MAX 200
+#define ES_ING_TEXT_MAX  96
+#define ES_SHOP_NAME_MAX 48
+#define ES_SHOP_QTY_MAX  24
 
-/**
- * @brief Characters of a server answer the sticky header keeps.
- *
- * The 10.1" header draws it at 20 px between the clock and the state, so a
- * budget well under the panel width: `Un instant...`/`14:32` leave about 600 px,
- * which is ~55 characters. The remainder of a long answer is cut with "...".
- */
-#ifndef ES_HEADER_TEXT_MAX
-#define ES_HEADER_TEXT_MAX 56
-#endif
+/* Dashboard — the `updateDisplays` push (screensUpdates). Matches the echo_ha
+ * payload caps so the copy is bounded. */
+#define ES_DASH_SCREEN_MAX 4 /*!< Dashboard screens kept (matches the push).  */
+#define ES_DASH_TEXT_MAX   8 /*!< Texts on one dashboard screen.              */
+#define ES_DASH_TEXT_LEN   48 /*!< Longest dashboard text, NUL included.      */
 
-/** Variable the header reports the Charlie/voice state on (`core.charlie.status`). */
-#define ES_HEADER_VAR_STATUS "core.charlie.status"
+/* -------------------------------------------------------------------- pages */
 
-/** Variable the header reports the last server answer on (`core.charlie.answer`). */
-#define ES_HEADER_VAR_ANSWER "core.charlie.answer"
-
-/** Variable the header clock reads (`core.time.hhmm`, echo_screen_vars.cpp). */
-#define ES_HEADER_VAR_CLOCK "core.time.hhmm"
-
-/* ------------------------------------------------------------------ colours */
-
-/** A resolved paint: RGB plus alpha, or "no colour" when the key was absent. */
-typedef struct {
-    bool    set;
-    uint8_t r, g, b, a;
-} es_paint_t;
-
-/* ------------------------------------------------------------------- style */
-
-typedef struct {
-    es_flex_t       flex;
-    es_align_t      align;
-    es_valign_t     valign;
-    es_scroll_dir_t scroll_dir;
-
-    int16_t gap;
-    int16_t pad;
-    int16_t pad_x;
-    int16_t pad_y;
-
-    uint8_t grow; /* 0 or 1 */
-
-    /* Sizes: negative = "content". Percent is stored in w_pct / h_pct. */
-    int16_t w;
-    int16_t h;
-    uint8_t w_pct;
-    uint8_t h_pct;
-
-    es_paint_t bg;
-    es_paint_t color;
-    es_paint_t border_color;
-    uint8_t    border_w;
-    uint8_t    radius;
-    uint8_t    opacity; /* 0 means "unset" -> 255 */
-
-    uint8_t font_size; /* one of ES_FONT_*; 0 = default */
-    uint8_t precision; /* float formatting, 0..4 */
-} es_style_t;
-
-/* ---------------------------------------------------------------- actions */
-
-typedef struct es_action es_action_t;
-
-/** An `if` condition: `<path> <op> <value>`. */
-typedef struct {
-    const char *path;
-    uint8_t     op;    /* es_condition_op_t */
-    const char *value; /* literal, NULL for exists */
-} es_condition_t;
-
-/** An event binding: one action chain per event source. */
-typedef struct {
-    es_action_t   *first;
-    uint16_t       interval_ms; /* for ES_EV_INTERVAL */
-    const char    *var_path;    /* for ES_EV_VAR */
-    es_condition_t var_when;    /* optional guard for ES_EV_VAR */
-} es_event_binding_t;
-
-struct es_action {
-    es_action_t   *next;      /* next in the same list */
-    uint8_t        type;      /* es_action_t verb */
-    const char    *target;    /* page id / widget id / var path / action name */
-    const char    *value;     /* setVar value / literal */
-    const cJSON   *params;    /* call: params object, points into the tree */
-    uint16_t       wait_ms;
-    es_condition_t cond;      /* for ES_ACTION_IF */
-    es_action_t   *then_list; /* for ES_ACTION_IF */
-    es_action_t   *else_list; /* for ES_ACTION_IF */
-};
-
-/* ----------------------------------------------------------------- widgets */
-
-/** A template segment: literal text or a `{{path}}` reference. */
-typedef struct {
-    const char *text; /* literal text (owned by the cJSON tree) */
-    const char *path; /* variable path, or NULL for a literal */
-} es_segment_t;
-
-typedef struct es_node es_node_t;
-
-struct es_node {
-    uint8_t     type;  /* es_node_type_t */
-    uint16_t    flags; /* es_node_flag_t */
-    const char *id;
-    const char *text;  /* raw template source (text/label) */
-    const char *src;   /* image source */
-    const char *value; /* raw template source for bar/toggle */
-
-    es_segment_t *segments; /* compiled text template */
-    uint16_t      segment_count;
-    es_segment_t *value_segments;
-    uint16_t      value_segment_count;
-
-    es_style_t         style;
-    es_event_binding_t on[ES_EV_MAX];
-
-    es_node_t *first_child;
-    es_node_t *next_sibling;
-
-    /*
-     * Runtime: the LVGL object this node produced, one per panel — NULL until
-     * rendered. A page that targets both panels is built twice, and a single
-     * pointer would only remember the last build, leaving the other panel's copy
-     * permanently stale (the aux build happens after the main one). Index 0 is
-     * the main panel, index 1 the aux one.
-     */
-    lv_obj_t *obj[2];
-    lv_obj_t *text_obj[2]; /* label inside a button/toggle */
-};
-
-/** Node flags. */
-#define ES_NODE_FLAG_HIDDEN   0x01
-#define ES_NODE_FLAG_DISABLED 0x02
-
-/* -------------------------------------------------------------------- page */
-
-typedef struct {
-    const char *id;
-    uint8_t     targets; /* ES_TARGET_* */
-    const char *title;
-    es_node_t  *root;
-    es_event_binding_t on[ES_EV_MAX];
-
-    /* Runtime: one screen per panel, so a page can serve both displays at once.
-     * Index 0 is ECHO_SCREEN_MAIN, index 1 is ECHO_SCREEN_AUX. */
-    bool      built[2];
-    lv_obj_t *screen[2];
+/** The five pages of the 10.1" panel, in swipe order. */
+typedef enum {
+    ES_PAGE_OVERVIEW = 0, /*!< Timers + active recipe (with its step view). */
+    ES_PAGE_RECIPES  = 1, /*!< The recipe library.                          */
+    ES_PAGE_SHOPPING = 2, /*!< The read-only shopping list.                  */
+    ES_PAGE_STATUS   = 3, /*!< Device diagnostics.                          */
+    ES_PAGE_DASHBOARD = 4, /*!< Server dashboard push (screensUpdates).      */
+    ES_PAGE_COUNT
 } es_page_t;
 
-/* ---------------------------------------------------------------- document */
+/* -------------------------------------------------------------------- model */
 
+/** One kitchen timer card. */
 typedef struct {
-    uint32_t rev;
-    char     hash[65];
-    uint8_t  targets_default[2]; /* [main, aux] -> page index, 0xFF = none */
+    bool     live;         /*!< True = counting down; false = a finished ring. */
+    char     label[ES_LABEL_MAX];
+    uint32_t remaining_ms; /*!< Live only.                                    */
+    uint32_t duration_ms;  /*!< Total delay the timer was set for.            */
+} es_timer_t;
 
-    es_page_t *pages;
-    uint16_t   page_count;
+/** One library row. */
+typedef struct {
+    char id[ES_ID_MAX];
+    char title[ES_TITLE_MAX];
+    char summary[ES_SUMMARY_MAX];
+} es_recipe_t;
 
-    /* Declared variables: path -> kind/ttl/type. */
-    struct {
-        const char *path;
-        uint8_t     kind; /* es_var_kind_t */
-        uint8_t     type; /* es_var_type_t */
-        uint32_t    ttl_ms;
-    } vars[ES_MAX_VARS];
-    uint16_t var_count;
+/** The recipe being cooked, with the steps and ingredients the panels show. */
+typedef struct {
+    bool active;
+    char id[ES_ID_MAX];
+    char title[ES_TITLE_MAX];
 
-    /* Theme paints resolved from the bundle. */
-    es_paint_t theme_bg;
-    es_paint_t theme_surface;
-    es_paint_t theme_text;
-    es_paint_t theme_muted;
-    es_paint_t theme_accent;
-    uint8_t    theme_radius;
+    int  step_count;
+    char steps[ES_STEP_MAX][ES_STEP_TEXT_MAX];
+    int  step_index; /*!< Step on screen (0-based). */
 
-    /* The retained cJSON tree (owned; freed by es_bundle_free). */
-    cJSON *json;
-} es_bundle_t;
+    int  ingredient_count;
+    char ingredients[ES_ING_MAX][ES_ING_TEXT_MAX]; /*!< Display-ready lines. */
+} es_active_t;
 
-/* ------------------------------------------------------------ module state */
+/** One read-only shopping-list row. */
+typedef struct {
+    char name[ES_SHOP_NAME_MAX];
+    char qty[ES_SHOP_QTY_MAX]; /*!< Display-ready, e.g. "2 piece". */
+    bool taken;                /*!< status == "taken".             */
+} es_shop_item_t;
 
-/** Parsed bundle, or NULL when none is loaded. */
-es_bundle_t *es_bundle(void);
+/** One absolutely-positioned text of a dashboard screen. */
+typedef struct {
+    uint8_t ts;                /*!< Server font multiplier (1..4).            */
+    int16_t cx;                /*!< Cursor x in panel px, 0 = flow layout.    */
+    int16_t cy;                /*!< Cursor y in panel px, 0 = flow layout.    */
+    int16_t r;                 /*!< Rotation in degrees (kept, not rendered). */
+    char    v[ES_DASH_TEXT_LEN];
+} es_dash_text_t;
 
-/** Replace the loaded bundle (takes ownership of @p bundle). */
-void es_bundle_set(es_bundle_t *bundle);
+/** One dashboard screen: the server key `k` and its texts. */
+typedef struct {
+    uint8_t        screen; /*!< Server screen key `k`.       */
+    uint8_t        count;  /*!< Entries used in `texts`.     */
+    es_dash_text_t texts[ES_DASH_TEXT_MAX];
+} es_dash_screen_t;
 
-/**
- * @brief Hand a freshly parsed bundle to the UI task (thread-safe).
- *
- * Called from the fetch task. The bundle is not rendered here: the service hook
- * frees the current widgets, swaps the tree and shows the default pages on the
- * next UI-task iteration. Takes ownership of @p bundle.
- */
-esp_err_t es_bundle_install(es_bundle_t *bundle);
+/* --------------------------------------------------------------- data layer */
 
-/** Free a bundle and its cJSON tree. */
-void es_bundle_free(es_bundle_t *bundle);
+/** Seed the model (mock data) and subscribe to the WebSocket timer push. */
+void es_data_init(void);
 
-/* --------------------------------------------------------------- parsing */
+/** Replace the timer rack from an ECHO_EVT_TIMERS push (event-loop task). */
+void es_data_timers_set(const echo_timers_t *timers);
 
-/** Parse a JSON document into a bundle. Returns NULL on failure (logs why). */
-es_bundle_t *es_bundle_parse(const char *json, size_t len);
+/** Copy the timer rack. Returns the count. UI task. */
+int  es_data_timers_get(es_timer_t *out, int max);
 
-/* ------------------------------------------------------------- rendering */
+/** Replace the dashboard from an ECHO_EVT_HA_DISPLAYS push (event-loop task). */
+void es_data_displays_set(const echo_ha_displays_t *displays);
 
-/** Build a page's widget tree into a fresh LVGL screen. */
-esp_err_t es_render_page(es_page_t *page, lv_display_t *disp);
+/** Copy the dashboard screens. Returns the count. UI task. */
+int  es_data_displays_get(es_dash_screen_t *out, int max);
 
-/** Free a page's widgets and screen. */
-void es_render_page_free(es_page_t *page);
+/** Copy the recipe library. Returns the count. UI task. */
+int  es_data_recipes_get(es_recipe_t *out, int max);
 
-/**
- * Re-apply, on the pages a panel is showing, every binding that references
- * @p path.
- *
- * Pages a panel is not showing are refreshed when they are shown
- * (es_actions_show() -> es_render_refresh_page()), so a value that moved while
- * its page was hidden is correct the moment the page appears.
- */
-void es_render_refresh_var(const char *path);
+/** Copy the shopping list. Returns the count. UI task. */
+int  es_data_shopping_get(es_shop_item_t *out, int max);
 
-/**
- * Re-apply the bindings of one built page.
- *
- * @param page Page to walk.
- * @param slot 0 for the main panel, 1 for the aux panel (which built copy).
- * @param path Variable to re-apply, or NULL to re-apply every binding (used
- *             when a page becomes the visible one).
- */
-void es_render_refresh_page(es_page_t *page, uint8_t slot, const char *path);
+/** Copy the active cooking session; returns false when nothing is cooking. */
+bool es_data_active_get(es_active_t *out);
 
-/* ------------------------------------------------------------ sticky header */
+/** Replace the library (REST task). */
+void es_data_recipes_set(const es_recipe_t *recipes, int count);
 
-/**
- * @brief Register the header's variables and its server-text subscription.
- *
- * Adds two `core.charlie.*` providers to the variable store, so a bundle may
- * bind them on any page (`{{core.charlie.status}}` reads the same word the
- * header shows). When CONFIG_ECHO_SCREEN_HEADER_ENABLED is off this is a no-op
- * and the header never appears.
- */
+/** Replace the shopping list (REST task). */
+void es_data_shopping_set(const es_shop_item_t *items, int count);
+
+/** Replace the active session (REST task). */
+void es_data_active_set(const es_active_t *active);
+
+/** Move the active step (clamped); bumps the revision. UI task. */
+void es_data_step_set(int index);
+
+/** Monotonic counter bumped on every model change. UI task. */
+uint32_t es_data_rev(void);
+
+/** Ask Charlie to open a recipe (REST, fire-and-forget). Any task. */
+esp_err_t es_data_open_recipe(const char *id);
+
+/** Ask Charlie to start a kitchen timer (REST, fire-and-forget). Any task. */
+esp_err_t es_data_start_timer(uint32_t ms, const char *label);
+
+/** Ask for the library to be re-read (REST). Any task. */
+esp_err_t es_data_recipes_refresh(void);
+
+/** Ask for the shopping list to be re-read (REST). Any task. */
+esp_err_t es_data_shopping_refresh(void);
+
+/* ---------------------------------------------------------------- navigation */
+
+/** A queued navigation request. */
+typedef enum {
+    ES_NAV_SWIPE = 0, /*!< Context-sensitive: a step, or a page change. */
+    ES_NAV_GOTO,      /*!< Show a page by index (`arg`).                */
+} es_nav_kind_t;
+
+/** Queue a navigation request (any task; drained on the UI task). */
+void es_nav_post(es_nav_kind_t kind, int arg);
+
+/* --------------------------------------------------------------- main pages */
+
+/** Build the pages on first tick, refresh the visible one after. UI task. */
+void    es_pages_tick(void);
+
+/** Show a page by index on the 10.1" panel. UI task. */
+esp_err_t es_pages_show(uint8_t index);
+
+/** Page currently shown on the 10.1" panel. UI task. */
+uint8_t es_pages_current(void);
+
+/** True when the 10.1" panel currently shows one of our pages. UI task. */
+bool es_pages_main_active(void);
+
+/* ---------------------------------------------------------------- aux page */
+
+/** Build the 3.5" view on first tick, refresh it after. UI task. */
+void es_aux_tick(void);
+
+/* ------------------------------------------------------------------ header */
+
+/** Register the header's answer subscription. Call before the first tick. */
 esp_err_t es_header_init(void);
 
-/**
- * @brief Top band reserved on the 10.1" panel, px. 0 when the header is off.
- *
- * es_render_page() adds it to the page's top padding so a page's first row can
- * never end up underneath the band.
- */
-int32_t es_header_reserve_px(void);
-
-/**
- * @brief Bring the header up to date. Called from the service hook on the UI task.
- *
- * Builds the band the first time a bundle page is visible, hides it whenever the
- * 10.1" panel is showing something else, and rewrites the three labels only when
- * the text they show has changed (a label write invalidates the area).
- */
+/** Keep the 10.1" top band up to date. UI task. */
 void es_header_tick(void);
 
-/* --------------------------------------------------------------- binding */
+/** Height of the band reserved as page top padding, px (0 when disabled). */
+int32_t es_header_reserve_px(void);
 
-/** Compile a template string into segments; returns ESP_OK on success. */
-esp_err_t es_bind_compile(const char *source, es_segment_t **out, uint16_t *count);
+/* -------------------------------------------------------------------- rest */
 
-/** Render a compiled template into @p out. */
-void es_bind_render(const es_segment_t *segments, uint16_t count, char *out, size_t size);
+/** Start the small REST task that refreshes the library. */
+esp_err_t es_rest_start(void);
 
-/** Free a compiled template. */
-void es_bind_free(es_segment_t *segments, uint16_t count);
+/** Wake the REST task to run any queued request now. */
+void es_rest_wake(void);
 
-/* --------------------------------------------------------------- actions */
+/* ------------------------------------------------------------------- colour */
 
-/** Execute an action chain on a panel. */
-void es_actions_run(es_action_t *first, echo_screen_t panel, const char *page_id);
+/* Warm kitchen palette (shared by the pages, the aux view and the header). */
+#define ES_COL_BG      0x0F1216
+#define ES_COL_SURFACE 0x1A222B
+#define ES_COL_TEXT    0xF3F1EA
+#define ES_COL_MUTED   0x9AA7B4
+#define ES_COL_ACCENT  0xE8A33D
+#define ES_COL_DONE    0x9E2A2A
+#define ES_COL_GOOD    0x4CD07A
+#define ES_COL_WARN    0xE0A93B
+#define ES_COL_BAD     0xE05B5B
 
-/** Queue an action chain for the UI task (thread-safe). */
-esp_err_t es_actions_post(es_action_t *first, echo_screen_t panel, const char *page_id);
-
-/** Drain the action queue. Called from the service hook on the UI task. */
-void es_actions_service(void);
-
-/** Switch a panel to a page (runs on the UI task, owns the page stack). */
-esp_err_t es_navigate_internal(echo_screen_t panel, const char *page_id);
-
-/** Pop the page stack for a panel. */
-esp_err_t es_navigate_back(echo_screen_t panel);
-
-/** Show a page by index on a panel and push it on the stack (UI task only). */
-esp_err_t es_actions_show(echo_screen_t panel, uint8_t page_index);
-
-/** Move through the pages this panel targets by @p delta (+1 next, -1 prev). */
-esp_err_t es_actions_step(echo_screen_t panel, int delta);
-
-/** Forget the page stack of a panel (used when the bundle is swapped). */
-void es_actions_reset(echo_screen_t panel);
-
-/** Page index currently shown on a panel, or 0xFF when none. */
-uint8_t es_actions_current(echo_screen_t panel);
-
-/** Queue a page step (built-in gesture default) for the UI task. */
-esp_err_t es_actions_post_step(echo_screen_t panel, int delta);
-
-/* --------------------------------------------------------------- variables */
-
-/** Register the built-in `core.*` providers. */
-void es_vars_register_builtins(void);
-
-/** Refresh local variables whose ttl elapsed. Called from the service hook. */
-void es_vars_tick(void);
-
-/** Mark every `external.*` variable stale (offline) or fresh. */
-void es_vars_mark_remote_stale(bool stale);
-
-/** Declare a variable carried by the bundle (called by the parser). */
-void es_vars_declare(const char *path, uint8_t kind, uint8_t type, uint32_t ttl_ms);
-
-/**
- * @brief Store a value fetched from Charlie (thread-safe, no LVGL access).
- *
- * Called from the fetch task; the widgets bound to @p path are refreshed on the
- * next service-hook iteration. @p stale dims the value when the server could not
- * be reached.
- */
-void es_vars_set_remote(const char *path, const char *value, bool stale);
-
-/**
- * @brief Ask for every `external.*` value on the next fetch, whatever the ttl.
- *
- * Call it as soon as the device has asked Charlie to change something (a `call`
- * action): the state that answers the action then reaches the panel in one round
- * trip instead of waiting for the variable's own ttl. The flag is cleared when
- * the path is handed to the fetch task, so the ttl takes over again.
- */
-void es_vars_invalidate_remote(void);
-
-/**
- * Build the list of `external.*` paths that are due: those just invalidated by
- * es_vars_invalidate_remote(), then those whose ttl elapsed. Returns the count.
- */
-size_t es_vars_due_remote(const char **paths, size_t max);
-
-/**
- * @brief Milliseconds until the next `external.*` value is due.
- *
- * `UINT32_MAX` when no remote variable has a ttl (nothing to refresh on its
- * own). Used by the fetch task to wake for a live value (a timer countdown)
- * instead of the revision interval.
- */
-uint32_t es_vars_next_remote_due_ms(void);
-
-/** Format a variable value for display (applies precision for floats). */
-void es_vars_format(const char *path, uint8_t type, uint8_t precision, char *out, size_t size);
-
-/* ------------------------------------------------------------------ fetch */
-
-/** Start the fetch task. */
-esp_err_t es_fetch_start(void);
-
-/** Wake the fetch task to poll now. */
-void es_fetch_wake(void);
-
-/** Queue a `call` action to POST to Charlie (thread-safe). */
-void es_fetch_post_action(const char *action, const cJSON *params);
-
-/** Ask the fetch task to refresh the given remote variable paths. */
-void es_fetch_request_vars(const char *const *paths, size_t count);
-
-/* ------------------------------------------------------------------- util */
-
-/** Convert `#RRGGBB` / `#RRGGBBAA` into a paint. */
-bool es_parse_color(const char *s, es_paint_t *out);
-
-/** Resolve a `theme.*` token against the bundle's theme. */
-bool es_resolve_paint(es_bundle_t *b, const char *s, es_paint_t *out);

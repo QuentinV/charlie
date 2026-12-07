@@ -83,7 +83,14 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_STATUS_ENABLED` | Boot status screen (`echo_status`) | `y` | `echo_status_init()` no-ops; no status page (the panels keep the waiting message / Charlie UI) |
 | `CONFIG_ECHO_DEBUG_ENABLED` | On-screen debug overlay (`echo_debug`) | `n` (Kconfig) / `y` (project) | `echo_debug_init()` no-ops; no gesture readout, and the `echo_gesture` tag stays at its normal level |
 | `CONFIG_ECHO_WIFI_NTP_ENABLED` | SNTP once an IP is obtained (inside `echo_wifi`) | `y` | the clock stays at 1970, so the status "Time" row and `core.time.*` show "not synced" |
-| `CONFIG_ECHO_SCREEN_HEADER_ENABLED` | Sticky header on the 10.1" panel: clock, Charlie's state, last answer (`echo_screen_header.cpp`) | `y` | no band; pages start at the top of the panel again, and `core.charlie.*` is not registered |
+| `CONFIG_ECHO_SCREEN_ENABLED` | Kitchen screen with native C++ pages (`echo_screen`): 4 pages on the 10.1" panel (overview, recipes, courses, status), clock/ingredients on the 3.5" | `y` | no pages; both panels keep the `echo_ui` waiting message |
+| `CONFIG_ECHO_SCREEN_HTTP_PORT` | Charlie REST API port (the WebSocket bridge is 9303) | `9300` | — |
+| `CONFIG_ECHO_SCREEN_DATA_REFRESH_MS` | How often the recipe library is re-read over REST | `20000` | `2000` = poll hard, `600000` = 10 min |
+| `CONFIG_ECHO_SCREEN_RECIPES_LIMIT` | Recipes kept in RAM (and shown on the recipes page) | `12` | `1`..`24` |
+| `CONFIG_ECHO_SCREEN_SHOPPING_REFRESH` | How often the shopping list is re-read over REST — only while the Courses page is on screen | `30000` | `5000` = poll hard, `600000` = 10 min |
+| `CONFIG_ECHO_SCREEN_SHOPPING_LIMIT` | Shopping items kept in RAM (and shown on the Courses page) | `24` | `1`..`32` |
+| `CONFIG_ECHO_SCREEN_USE_MOCK_DATA` | Seed a couple of timers/recipes at boot (bench, no server) | `y` | the model starts empty until the WebSocket push / REST read answers |
+| `CONFIG_ECHO_SCREEN_HEADER_ENABLED` | Sticky header on the 10.1" panel: clock, Charlie's state, last answer (`echo_screen_header.cpp`) | `y` | no band; pages start at the top of the panel again |
 | `CONFIG_ECHO_SCREEN_HEADER_HEIGHT` | Height of that band | `56` | — (reserved on every page as top padding) |
 | `CONFIG_ECHO_SCREEN_HEADER_ANSWER_MS` | How long a server answer stays in the band | `8000` | `1000` = a glance only: the text clears about as fast as it appeared |
 | `CONFIG_ECHO_SCREEN_HEADER_VOLUME` | Speaker-volume stepper in that band: `-` / value / `+` right of the clock (`echo_screen_header.cpp` → `echo_audio_set_volume()`) | `y` | no stepper; the level is whatever `CONFIG_ECHO_AUDIO_SPEAKER_VOLUME`/NVS holds |

@@ -22,7 +22,6 @@ import {
 } from './identity';
 import { EchoVersions } from '../types';
 import { maybeStartOta, maybeStartOtaForSilentDevice } from './ota';
-import { publishCookUi } from './cook/publish';
 
 export const connectedEchos: { [key: string]: any } = {};
 
@@ -39,16 +38,15 @@ export const getEchoMacByIp = (ip: string): string | undefined => macByIp[ip];
 
 /**
  * Live ip of a device from its canonical id (`aa-bb-cc-dd-ee-ff`), the colon
- * MAC the UI store keys a bundle by (`aa:bb:cc:dd:ee:ff`), or a raw ip. Only a
- * MAC needs the index: an ip id is already the address to reach.
+ * MAC the device reports (`aa:bb:cc:dd:ee:ff`), or a raw ip. Only a MAC needs
+ * the index: an ip id is already the address to reach.
  */
 export function resolveConnectedIp(id?: string | null): string | undefined {
     const { mac, ip } = decodeEchoId(id);
     if (mac) return ipByMac[mac];
     /* `decodeEchoId` only knows the dashed url form, so the colon MAC that
-     * `registerVersions` reports and `publishUiBundle` keys a bundle by was read
-     * as an ip, while `ipByMac` is keyed by the colon form. Same device: take
-     * it, or the `uiReload` wake misses on every publish. */
+     * `registerVersions` reports was read as an ip, while `ipByMac` is keyed by
+     * the colon form. Same device: take it, or the action route loses its ip. */
     const colon = normalizeMac(id);
     if (colon) return ipByMac[colon];
     return normalizeIp(ip);
@@ -196,14 +194,6 @@ export function setupEchoListen() {
                     );
                     
                     startScreenUpdatesForIp(ip);
-
-                    // Echo-Cook: the bundle is generated per device (the recipe
-                    // library and a possible cooking session), so a device gets
-                    // a UI as soon as it identifies itself. Fire-and-forget: a
-                    // slow publish must not hold the socket handler.
-                    publishCookUi(mac ?? normalizeIp(ip)).catch((e) =>
-                        console.log('[cook] initial publish failed:', e)
-                    );
 
                     // Automatic OTA: fire-and-forget so a slow settings write
                     // never delays the socket handler. The previous document

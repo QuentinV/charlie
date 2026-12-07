@@ -24,12 +24,24 @@
 #define ECHO_HA_CMD_GET_VERSIONS    "getVersions"
 #define ECHO_HA_CMD_UPDATE_DISPLAYS "updateDisplays"
 #define ECHO_HA_CMD_UI_RELOAD       "uiReload"
+#define ECHO_HA_CMD_TIMERS          "timers"
 
 /* Fields carried by playAudio / updateDisplays. */
 #define ECHO_HA_KEY_CONVERSATION    "conversation"
 #define ECHO_HA_KEY_TIMEOUT         "timeout"
 #define ECHO_HA_KEY_SCREEN          "k"
 #define ECHO_HA_KEY_TEXTS           "texts"
+/* Per-text fields of an updateDisplays push. */
+#define ECHO_HA_KEY_TS              "ts"
+#define ECHO_HA_KEY_CX              "cx"
+#define ECHO_HA_KEY_CY              "cy"
+#define ECHO_HA_KEY_R               "r"
+
+/* Fields carried by the `timers` push (see echo_timer_info_t). */
+#define ECHO_HA_KEY_LABEL           "label"
+#define ECHO_HA_KEY_REMAINING_MS    "remainingMs"
+#define ECHO_HA_KEY_DURATION_MS     "durationMs"
+#define ECHO_HA_KEY_DONE            "done"
 
 /* Device -> server versions payload. */
 #define ECHO_HA_CMD_VERSIONS        "versions"

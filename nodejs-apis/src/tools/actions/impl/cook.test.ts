@@ -1,6 +1,5 @@
 import { tools } from './cook';
 import { findEchoSettingsByIp } from '../../../echo/identity';
-import { publishCookUi } from '../../../echo/cook/publish';
 import {
     getSession,
     openSession,
@@ -15,9 +14,7 @@ jest.mock('../../../echo/identity', () => ({
     findEchoSettingsByIp: jest.fn(),
 }));
 
-jest.mock('../../../echo/cook/publish', () => ({
-    publishCookUi: jest.fn(),
-}));
+
 
 jest.mock('../../../skills/recipes', () => ({
     findRecipeByTitle: jest.fn(),
@@ -36,7 +33,6 @@ const MAC = 'aa:bb:cc:dd:ee:ff';
 const IP = '192.168.1.42';
 
 const settings = findEchoSettingsByIp as jest.Mock;
-const publish = publishCookUi as jest.Mock;
 const byTitle = findRecipeByTitle as jest.Mock;
 const timer = newTimer as jest.Mock;
 
@@ -67,7 +63,6 @@ beforeEach(() => {
     jest.clearAllMocks();
     resetCookForTest();
     settings.mockResolvedValue({ mac: MAC });
-    publish.mockResolvedValue({ ok: true });
     byTitle.mockResolvedValue(RECORD);
     timer.mockReturnValue({
         ok: true,
@@ -82,14 +77,12 @@ describe('cook voice tools', () => {
         expect(byTitle).toHaveBeenCalledWith('gratin');
         expect(sessionKey(getSession(MAC)?.key)).toBe(MAC);
         expect(getSession(MAC)?.stepIndex).toBe(0);
-        expect(publish).toHaveBeenCalledWith(MAC);
         expect(String(answer)).toContain('Gratin dauphinois');
     });
 
     it('answers that it does not know the recipe', async () => {
         byTitle.mockResolvedValue(undefined);
         const answer = await run('startCooking', { slots: { text: 'gratin' } });
-        expect(publish).not.toHaveBeenCalled();
         expect(String(answer)).not.toBe('cook.unknownRecipe');
     });
 
@@ -106,7 +99,6 @@ describe('cook voice tools', () => {
         expect(session.stepIndex).toBe(2);
         expect(session.notes.map((note) => note.text)).toContain('les oignons');
         expect(session.timers).toHaveLength(1);
-        expect(publish).toHaveBeenCalledWith(MAC);
         expect(String(answer)).toContain('Ajouter la creme fraiche');
     });
 
@@ -143,14 +135,12 @@ describe('cook voice tools', () => {
 
         const session = getSession(MAC)!;
         expect(session.finishedAt).toBeGreaterThan(session.startedAt);
-        expect(publish).toHaveBeenCalledWith(MAC);
         expect(String(answer)).toContain('Bon app');
     });
 
     it('says so when no dish is in progress', async () => {
         const answer = await run('cookProgress', { slots: { text: 'les oignons' } });
         expect(String(answer)).not.toBe('cook.noSession');
-        expect(publish).not.toHaveBeenCalled();
         // No session anywhere: the turn pipeline must not read the settings
         // store just to learn that nobody is cooking.
         expect(settings).not.toHaveBeenCalled();

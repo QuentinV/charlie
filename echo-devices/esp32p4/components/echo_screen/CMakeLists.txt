@@ -1,26 +1,27 @@
-# echo_screen — screen bundle renderer for Echo-Cook.
+# echo_screen — native kitchen UI for Echo-Cook.
 #
-# Pulls the UI bundle from Charlie over HTTP, caches it in SPIFFS, parses it
-# with cJSON and renders it with LVGL. All LVGL calls happen on the UI task via
-# the echo_ui service hook; the HTTP fetch runs on its own task.
+# The pages are built in C++ (no JSON bundle is pulled from Charlie):
+#   echo_screen.cpp         core: nav queue, service hook, gesture routing
+#   echo_screen_pages.cpp   the three 10.1" pages + nav bar + widgets
+#   echo_screen_aux.cpp     the 3.5" panel (clock / ingredients)
+#   echo_screen_header.cpp  10.1" sticky header (top layer)
+#   echo_screen_data.cpp    the in-RAM model (timers/recipes/active) + mock seed
+#   echo_screen_rest.cpp    the small REST task (recipes, cook.* actions)
 #
-# Contract: components/echo_screen/include/echo_screen_schema.h (mirror of
-# charlie/nodejs-apis/src/echo/ui/schema.ts).
+# Data paths: timers arrive over the WebSocket (ECHO_EVT_TIMERS, parsed by
+# echo_ha); recipes and the cooking session come from the REST API.
 
 idf_component_register(
     SRCS "echo_screen.cpp"
-         "echo_screen_bundle.cpp"
-         "echo_screen_fetch.cpp"
-         "echo_screen_vars.cpp"
-         "echo_screen_bind.cpp"
-         "echo_screen_render.cpp"
-         "echo_screen_actions.cpp"
+         "echo_screen_pages.cpp"
+         "echo_screen_aux.cpp"
          "echo_screen_header.cpp"
+         "echo_screen_data.cpp"
+         "echo_screen_rest.cpp"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
-    REQUIRES lvgl echo_ui echo_core echo_display echo_ha echo_power json esp_http_client
-    # echo_voice is private: only the header reads the conversation state, and
-    # nothing outside this component is allowed to reach into the voice loop.
-    # echo_audio is private too: only the header's volume control drives it.
-    PRIV_REQUIRES echo_voice echo_audio
+    REQUIRES lvgl echo_ui echo_core echo_display echo_power json esp_http_client
+    # Private: only this component's own sources reach into them — the WS client,
+    # the voice state, the speaker volume, the sensors and the Wi-Fi status.
+    PRIV_REQUIRES echo_ha echo_voice echo_audio echo_sensors echo_wifi
 )

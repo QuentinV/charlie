@@ -4,7 +4,7 @@
  * Three pieces live here:
  *
  *   * `cookApis`   — the REST surface (`skills/cook/api.ts`);
- *   * `steps`      — the pure helpers the template and the voice tools share
+ *   * `steps`      — the pure helpers the screens and the voice tools share
  *                    (`skills/cook/steps.ts`);
  *   * `cookingContext` — the NLU context that makes "j'ai ajouté les oignons"
  *                    mean "advance the recipe" *only while a dish is in

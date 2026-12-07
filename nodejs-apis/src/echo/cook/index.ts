@@ -1,10 +1,9 @@
 /**
- * The Echo-Cook skill: one cooking session per device, and the bundle that
- * shows it.
+ * The Echo-Cook skill: one cooking session per device.
  *
- * Importing this module registers the `cook.*` UI actions (see `actions.ts`);
- * `init.ts` imports it at boot so a tap that arrives before any voice turn is
- * still served.
+ * The session helpers here map a voice turn's socket address to the MAC-keyed
+ * session. The REST surface the native pages hit lives in `skills/cook/api.ts`;
+ * nothing registers `cook.*` actions anymore.
  */
 import { findEchoSettingsByIp } from '../identity';
 import {
@@ -15,8 +14,6 @@ import {
     sessionCount,
     sessionKey,
 } from './session';
-
-import './actions';
 
 /**
  * Session key of the device that spoke from `echoIp`.
@@ -55,5 +52,4 @@ export async function sessionForEcho(
     return getSession(await resolveSessionKey(echoIp));
 }
 
-export * from './publish';
 export * from './session';

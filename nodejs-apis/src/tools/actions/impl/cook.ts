@@ -10,7 +10,6 @@
  * conversation (`echo/cook/publish.ts`).
  */
 import { Tools } from '../../../types';
-import { publishCookUi } from '../../../echo/cook/publish';
 import {
     addNote,
     addTimerNote,
@@ -100,7 +99,6 @@ export const tools: Tools = {
             const session = openSession(key, record, Date.now(), req?.echoIp);
             if (!session) return t('cook.noDevice');
 
-            await publishCookUi(session.key);
             return say(
                 session.steps.length
                     ? t('cook.started', {
@@ -144,7 +142,6 @@ export const tools: Tools = {
             if (session.stepIndex < session.steps.length - 1) {
                 syncStep(session.key, session.stepIndex + 1);
             }
-            await publishCookUi(session.key);
 
             const next = speakStep(session);
             return timer ? say(t('cook.withTimer', { duration: timer, label })) + ' ' + next : next;
@@ -168,7 +165,6 @@ export const tools: Tools = {
 
             const finished = finishSession(session.key);
             const totalMs = (finished?.finishedAt ?? Date.now()) - session.startedAt;
-            await publishCookUi(session.key);
             return say(
                 t('cook.finished', {
                     title: session.title,

@@ -1,6 +1,7 @@
 import { settings } from '../manager/services/settings';
 import { AuthPrincipal } from '../types';
 import { findTokenByRaw, touchToken } from './store';
+import { isLanClient } from './net';
 
 /**
  * Public routes when protection is enabled.
@@ -8,11 +9,13 @@ import { findTokenByRaw, touchToken } from './store';
  * Every entry is deliberate:
  * - login/status/setup: needed to sign in (setup only works while no account
  *   exists — the endpoint returns 409 afterwards);
- * - the ESP32 OTA download: the firmware has no way to send a token, and a
- *   firmware binary is not a secret;
  * - Swagger: a documentation page with no data; every call it makes is
  *   authenticated like any other.
  * OPTIONS is always let through so CORS preflight works.
+ *
+ * Device routes (the OTA firmware download and the cook start/timer taps) are
+ * NOT listed here: LAN devices reach them through the `auth.trustLan` bypass in
+ * `authGate`, so they no longer need to be world-readable.
  */
 const PUBLIC_ROUTES: { method: string; path: string }[] = [
     { method: 'GET', path: '/api/auth/status' },
@@ -20,35 +23,12 @@ const PUBLIC_ROUTES: { method: string; path: string }[] = [
     { method: 'POST', path: '/api/auth/setup' },
 ];
 
-const FIRMWARE_PATH = /^\/api\/echo\/[^/]+\/latest\/firmware\.bin$/;
-
-/**
- * Echo screen bundles. The device polls and posts these with nothing but its
- * MAC (`X-Echo-Mac`) — like the OTA download it has no way to send a token, and
- * it is the same trust model as the WebSocket bridge on 9303 (unauthenticated,
- * LAN). The variable batch is a **POST** (`{paths:[…]}`): a query string has a
- * URL budget that a full batch overflows, and the paths past the cut were never
- * asked for. GET stays accepted for the same shape (manual calls, older
- * firmware). Method-scoped on purpose: publishing a bundle (`PUT /ui`,
- * `PUT /ui/html`) and rolling back stay authenticated, so an attacker on the
- * LAN still cannot replace what a panel shows.
- */
-const DEVICE_UI_READ = /^\/api\/echo\/[^/]+\/ui(\/rev|\/vars)?$/;
-/** The same `/ui/vars` route, posted with its batch in the body. */
-const DEVICE_UI_VARS = /^\/api\/echo\/[^/]+\/ui\/vars$/;
-const DEVICE_UI_ACTIONS = /^\/api\/echo\/[^/]+\/ui\/actions$/;
-
 export function isPublicRoute(method: string, path: string): boolean {
     const m = (method ?? 'GET').toUpperCase();
     const p = (path ?? '').replace(/\/+$/, '') || '/';
 
     if (m === 'OPTIONS') return true;
     if (p === '/api-docs' || p.startsWith('/api-docs/')) return true;
-    if (m === 'GET' && FIRMWARE_PATH.test(p)) return true;
-    if (m === 'GET' && DEVICE_UI_READ.test(p)) return true;
-    // The batch arrives in a POST body (see DEVICE_UI_VARS above).
-    if (m === 'POST' && DEVICE_UI_VARS.test(p)) return true;
-    if (m === 'POST' && DEVICE_UI_ACTIONS.test(p)) return true;
 
     return PUBLIC_ROUTES.some((r) => r.method === m && r.path === p);
 }
@@ -104,6 +84,13 @@ export async function authenticateToken(
 /**
  * Single gate for the whole HTTP surface. Reads the live settings cache, so
  * turning `auth.enabled` on/off applies to the next request (no restart).
+ *
+ * The local network is trusted by default (`auth.trustLan`): a request from a
+ * private address skips the token gate, so the ESP32 screens and the browser on
+ * the LAN keep working once protection is enabled. This covers the data surface
+ * only — account/token/password routes call `requirePrincipal()` and still
+ * reject a token-less client (no `req.user` is attached here). A signed-in LAN
+ * caller is authenticated normally above, so it keeps its principal.
  */
 export async function authGate(req: any, res: any, next: any) {
     if (!settings.auth?.enabled) return next();
@@ -117,10 +104,16 @@ export async function authGate(req: any, res: any, next: any) {
             ? readQueryToken(req.query)
             : null);
     const principal = await authenticateToken(raw ?? '');
-    if (!principal) {
-        return res.status(401).json({ message: 'Authentication required' });
+    if (principal) {
+        req.user = principal;
+        return next();
     }
 
-    req.user = principal;
-    next();
+    // Local-network operator bypass: LAN clients skip the token gate for the
+    // data surface, but account management still needs a signed-in user.
+    if (settings.auth?.trustLan !== false && isLanClient(req)) {
+        return next();
+    }
+
+    return res.status(401).json({ message: 'Authentication required' });
 }

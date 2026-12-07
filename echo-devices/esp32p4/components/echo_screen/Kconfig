@@ -1,13 +1,15 @@
-menu "Echo screen bundles"
+menu "Echo kitchen screen"
 
     config ECHO_SCREEN_ENABLED
-        bool "Pull and render UI bundles from Charlie"
+        bool "Kitchen screen (native pages)"
         default y
         help
-            Enable the screen bundle renderer. The device polls Charlie for a
-            revision, downloads the bundle over HTTP when the hash changed,
-            caches it in SPIFFS and renders it with LVGL. Until a bundle is
-            available the panels keep the "Waiting for UI from Charlie" message.
+            Enable the kitchen UI. Four pages are built in C++ on the 10.1"
+            panel (overview, recipes, shopping, status) under a sticky header and
+            a nav bar, and the 3.5" panel shows the clock/date while idle and the
+            ingredients of the active recipe while cooking. The timers arrive
+            over the WebSocket; the recipe library and the shopping list come
+            from the Charlie REST API.
 
     config ECHO_SCREEN_HTTP_PORT
         int "Charlie HTTP API port"
@@ -18,33 +20,53 @@ menu "Echo screen bundles"
             host is taken from the Charlie server address configured for the
             echo_ha component.
 
-    config ECHO_SCREEN_POLL_INTERVAL_S
-        int "Revision poll interval (seconds)"
-        default 30
-        range 5 3600
+    config ECHO_SCREEN_DATA_REFRESH_MS
+        int "Recipe library refresh interval (ms)"
+        default 20000
+        range 2000 600000
         depends on ECHO_SCREEN_ENABLED
         help
-            How often the device asks Charlie for its current bundle revision.
-            The request is a tiny JSON document; 30 s is a good default.
+            How often the REST task re-reads the recipe library from Charlie.
+            The list changes rarely, so 20 s is plenty; a tap on "Rafraichir"
+            refreshes immediately.
 
-    config ECHO_SCREEN_REMOTE_VAR_REFRESH_MS
-        int "Remote variable refresh floor (ms)"
-        default 1000
-        range 250 60000
+    config ECHO_SCREEN_RECIPES_LIMIT
+        int "Recipes fetched from the library"
+        default 12
+        range 1 24
         depends on ECHO_SCREEN_ENABLED
         help
-            Minimum interval between two batches of `external.*` variable
-            requests. Individual variables carry their own ttl in the bundle;
-            this floor keeps a misconfigured bundle from flooding the server.
+            Maximum number of recipes the REST task keeps in RAM (and therefore
+            the number the recipes page can show).
 
-    config ECHO_SCREEN_BUNDLE_PATH
-        string "Bundle cache path"
-        default "/storage/ui/bundle.json"
+    config ECHO_SCREEN_SHOPPING_REFRESH
+        int "Shopping list refresh interval (ms)"
+        default 30000
+        range 5000 600000
         depends on ECHO_SCREEN_ENABLED
         help
-            SPIFFS path of the cached bundle. A second ".prev" copy keeps the
-            previous revision so a failed update never leaves the device
-            without a UI.
+            How often the REST task re-reads the shopping list from Charlie.
+            The list changes rarely, so 30 s is plenty; a tap on "Rafraichir"
+            refreshes immediately.
+
+    config ECHO_SCREEN_SHOPPING_LIMIT
+        int "Shopping list items fetched"
+        default 24
+        range 1 32
+        depends on ECHO_SCREEN_ENABLED
+        help
+            Maximum number of shopping items the REST task keeps in RAM (and
+            therefore the number the shopping page can show).
+
+    config ECHO_SCREEN_USE_MOCK_DATA
+        bool "Seed the screen with mock data"
+        default y
+        depends on ECHO_SCREEN_ENABLED
+        help
+            Fill the model with a couple of timers and recipes at boot so the
+            three pages render on a bench with no server. The real values
+            replace the mock as soon as the WebSocket push or the REST read
+            answers. Turn this off for a build that should start empty.
 
     config ECHO_SCREEN_HEADER_ENABLED
         bool "Sticky header on the 10.1-inch panel"
@@ -52,13 +74,13 @@ menu "Echo screen bundles"
         depends on ECHO_SCREEN_ENABLED
         help
             Adds a band at the top of the 10.1-inch panel with the clock on the
-            left, the last answer Charlie pushed in the middle and what the voice
-            loop is doing on the right (offline / idle / listening / thinking /
-            answering). It is built on the display's top layer, so it stays put
-            while pages are swapped, and it hides itself whenever a screen that
-            is not a bundle page is shown (the waiting/status screens, OTA, the
-            power overlay, the 3.5-inch panel). Its height is reserved on every
-            page, so no widget can end up underneath it.
+            left, a speaker-volume stepper just right of it, Charlie's state and
+            a coloured dot on the right, and the last answer in the middle. It
+            is built on the display's top layer, so it stays put while pages are
+            swapped, and it hides itself whenever a screen that is not one of
+            the kitchen pages is shown (the waiting/status screens, OTA, the
+            power overlay). Its height is reserved on every page, so no widget
+            can end up underneath it. The 3.5-inch panel never gets one.
 
     config ECHO_SCREEN_HEADER_HEIGHT
         int "Header height (px)"

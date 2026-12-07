@@ -14,7 +14,7 @@
  * the tone of `echo/chime.ts` (the protocol has no tone command, so it travels
  * as PCM ahead of the sentence). And what rang stays visible for a while — the
  * last `TIMER_HISTORY` rings are kept here, in memory like the timers
- * themselves, for the kitchen panel to print (`echo/ui/vars.ts`).
+ * themselves, for the kitchen announcements and voice answers.
  */
 import { randomUUID } from 'crypto';
 import { log } from '../../manager/services/activities';
