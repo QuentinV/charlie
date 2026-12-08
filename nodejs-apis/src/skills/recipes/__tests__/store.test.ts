@@ -58,6 +58,12 @@ jest.mock('../../../core/db', () => {
             const existing = state.recipes.find((doc) => matches(doc, query));
             if (existing) {
                 Object.assign(existing, patch?.$set ?? {});
+                // A cleared photo is removed with `$unset`, which a real Mongo
+                // applies by deleting the field: mirror that here, or the stub
+                // would keep a photo the store asked to drop.
+                Object.keys(patch?.$unset ?? {}).forEach((key) => {
+                    delete existing[key];
+                });
                 return { matchedCount: 1, modifiedCount: 1 };
             }
             if (options?.upsert) {
@@ -225,5 +231,53 @@ describe('the library', () => {
         expect(await deleteRecipe(id)).toBe(true);
         expect(await getRecipe(id)).toBeUndefined();
         expect(await deleteRecipe(id)).toBe(false);
+    });
+});
+
+/**
+ * The household's own photo is the one field of a record a caller may **remove**,
+ * and the store is where "remove" happens: `$set` cannot delete a field, and a
+ * `null` left behind would be a photo no route can serve (`publicRecipe` reads it
+ * as "there is one").
+ */
+describe('the household photo', () => {
+    const photo = 'data:image/jpeg;base64,cGhvdG8=';
+
+    test('a save replaces it, and a save that does not mention it keeps it', async () => {
+        const record = await upsertRecipe({
+            ...input('manual:1', 'Crêpes'),
+            imageData: photo,
+        });
+        expect(record.imageData).toBe(photo);
+
+        // The tab only sends the field when the photo was touched: editing the
+        // title alone must not drop the picture.
+        const edited = await upsertRecipe(input('manual:1', 'Crêpes fines'));
+        expect(edited.imageData).toBe(photo);
+        expect((await getRecipe(record._id))!.imageData).toBe(photo);
+    });
+
+    test('null removes it, and the field is gone from the document', async () => {
+        const record = await upsertRecipe({
+            ...input('manual:1', 'Crêpes'),
+            imageData: photo,
+        });
+
+        const cleared = await upsertRecipe({
+            ...input('manual:1', 'Crêpes'),
+            imageData: null,
+        });
+
+        expect(cleared.imageData).toBeUndefined();
+        expect('imageData' in cleared).toBe(false);
+        expect('imageData' in (await getRecipe(record._id))!).toBe(false);
+    });
+
+    test('a record created without one has none, and clearing is idempotent', async () => {
+        const record = await upsertRecipe(input('manual:1', 'Crêpes'));
+        expect(record.imageData).toBeUndefined();
+
+        await upsertRecipe({ ...input('manual:1', 'Crêpes'), imageData: null });
+        expect('imageData' in (await getRecipe(record._id))!).toBe(false);
     });
 });

@@ -4,6 +4,7 @@ import https from 'https';
 import cors from 'cors';
 import managerApis from './manager';
 import { apis as skillsApis } from './skills';
+import { MAX_RECIPE_IMAGE_BYTES } from './skills/recipes/draft';
 import { getProvidersRestApis } from './devices';
 import { HttpError } from './errors';
 import swaggerUi from 'swagger-ui-express';
@@ -11,6 +12,15 @@ import { defaultApiPath, getSwaggerDoc } from './swagger';
 import { registerNotificationApi } from './core/notifications';
 import { registerVisionUpload } from './vision/api';
 import { authGate } from './auth/middleware';
+
+/**
+ * The largest body the recipes routes accept: the photo's own cap in base64
+ * (4/3 of the bytes), doubled for the recipe around it. Derived from
+ * `MAX_RECIPE_IMAGE_BYTES` so the two can never drift apart.
+ */
+const RECIPE_BODY_LIMIT = `${Math.ceil(
+    (MAX_RECIPE_IMAGE_BYTES * 2) / (1024 * 1024)
+)}mb`;
 
 export async function setupRestApi() {
     const app = express();
@@ -33,6 +43,13 @@ export async function setupRestApi() {
     // parsers and must be mounted before the global one, which would otherwise
     // reject the request first.
     registerVisionUpload(app);
+
+    // A recipe photo is a base64 data URL inside the JSON body: a few hundred kB,
+    // where the global parser's 100 kB default would answer 413 before any route
+    // runs. Scoped to the recipes routes, and safe in front of the global parser:
+    // a body already read makes the second parser a no-op (body-parser's
+    // `onFinished.isFinished`), so nothing is ever parsed twice.
+    app.use(`${defaultApiPath}recipes`, express.json({ limit: RECIPE_BODY_LIMIT }));
 
     app.use(express.json());
 

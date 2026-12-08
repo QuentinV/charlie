@@ -67,6 +67,12 @@ jest.mock('../../../core/db', () => {
             const existing = state.recipes.find((doc) => matches(doc, query));
             if (existing) {
                 Object.assign(existing, patch?.$set ?? {});
+                // A cleared photo is removed with `$unset`, which a real Mongo
+                // applies by deleting the field: mirror that here, or the stub
+                // would keep a photo the store asked to drop.
+                Object.keys(patch?.$unset ?? {}).forEach((key) => {
+                    delete existing[key];
+                });
                 return { matchedCount: 1, modifiedCount: 1 };
             }
             if (options?.upsert) {
@@ -109,13 +115,33 @@ const crepes = {
     steps: ['Mélanger la farine et les oeufs.', 'Ajouter le lait.'],
 };
 
+/** An imported record, provenance and all — what an edit must not touch. */
+const imported = async () => {
+    const recipe: Recipe = {
+        title: 'Poulet basquaise',
+        prepTimeS: 0,
+        cookTimeS: 0,
+        ingredients: [{ name: 'poulet' }],
+        steps: [],
+    };
+    return upsertRecipe({
+        sourceKey: 'marmiton:16969',
+        source: 'marmiton',
+        recipe,
+        summary: 'Recette « Poulet basquaise ».',
+        sourceUrl: 'https://www.marmiton.org/recettes/recette_16969.aspx',
+        imageUrl: 'https://assets.afcdn.com/poulet.jpg',
+        rating: { value: 4.7, count: 692 },
+    });
+};
+
 beforeEach(() => {
     db.__state.recipes.length = 0;
 });
 
 describe('writing a recipe', () => {
     test('the record has the shape an import and a scan produce', async () => {
-        const record = await createManualRecipe(crepes, 'Quentin');
+        const record = await createManualRecipe(crepes, { user: 'Quentin' });
 
         expect(record.source).toBe('manual');
         expect(record.sourceKey).toMatch(/^manual:/);
@@ -163,26 +189,6 @@ describe('writing a recipe', () => {
     });
 });
 describe('editing a stored recipe', () => {
-    /** An imported record, provenance and all — what an edit must not touch. */
-    const imported = async () => {
-        const recipe: Recipe = {
-            title: 'Poulet basquaise',
-            prepTimeS: 0,
-            cookTimeS: 0,
-            ingredients: [{ name: 'poulet' }],
-            steps: [],
-        };
-        return upsertRecipe({
-            sourceKey: 'marmiton:16969',
-            source: 'marmiton',
-            recipe,
-            summary: 'Recette « Poulet basquaise ».',
-            sourceUrl: 'https://www.marmiton.org/recettes/recette_16969.aspx',
-            imageUrl: 'https://assets.afcdn.com/poulet.jpg',
-            rating: { value: 4.7, count: 692 },
-        });
-    };
-
     test('the payload is replaced, and the summary follows it', async () => {
         const record = await createManualRecipe(crepes);
 
@@ -241,5 +247,71 @@ describe('editing a stored recipe', () => {
             updateRecipe(record._id, { title: 'Sans ingrédient' })
         ).rejects.toThrow(/ingredient/);
         expect((await getRecipe(record._id))!.recipe.title).toBe('Crêpes');
+    });
+
+    test('an invalid photo writes nothing at all', async () => {
+        await expect(
+            createManualRecipe(crepes, { image: 'https://example.com/x.jpg' })
+        ).rejects.toThrow(/data URL/);
+        expect(db.__state.recipes).toEqual([]);
+
+        const record = await createManualRecipe(crepes);
+        await expect(
+            updateRecipe(record._id, crepes, { image: 'not an image' })
+        ).rejects.toThrow(/data URL/);
+        expect((await getRecipe(record._id))!.imageData).toBeUndefined();
+    });
+});
+
+/**
+ * The household's photo, from the tab's point of view: it is written with the
+ * recipe, an edit that does not mention it keeps it (the form only sends the
+ * field when the photo was touched), and "Retirer" removes it for good — an
+ * imported recipe then shows its page's picture again, which the edit never
+ * destroyed.
+ */
+describe('the household photo of a recipe', () => {
+    const photo = 'data:image/jpeg;base64,cGhvdG8=';
+    const other = 'data:image/jpeg;base64,b3RoZXI=';
+
+    test('it is written with the record, and an edit keeps it untouched', async () => {
+        const record = await createManualRecipe(crepes, { image: photo });
+        expect(record.imageData).toBe(photo);
+
+        const edited = await updateRecipe(record._id, {
+            ...crepes,
+            title: 'Crêpes fines',
+        });
+
+        expect(edited!.imageData).toBe(photo);
+        expect((await getRecipe(record._id))!.imageData).toBe(photo);
+    });
+
+    test('it can be replaced, and the new one is the one stored', async () => {
+        const record = await createManualRecipe(crepes, { image: photo });
+        const edited = await updateRecipe(record._id, crepes, { image: other });
+
+        expect(edited!.imageData).toBe(other);
+        expect((await getRecipe(record._id))!.imageData).toBe(other);
+    });
+
+    test('removing it leaves the provenance alone', async () => {
+        const record = await imported();
+        expect(record.imageUrl).toContain('afcdn.com');
+
+        const added = await updateRecipe(record._id, record.recipe, {
+            image: photo,
+        });
+        expect(added!.imageData).toBe(photo);
+
+        const removed = await updateRecipe(record._id, record.recipe, {
+            image: null,
+        });
+
+        expect(removed!.imageData).toBeUndefined();
+        // The page's own picture is provenance: it survives both gestures.
+        expect(removed!.imageUrl).toContain('afcdn.com');
+        expect(removed!.sourceUrl).toContain('marmiton.org');
+        expect(removed!.rating).toEqual({ value: 4.7, count: 692 });
     });
 });

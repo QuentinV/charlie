@@ -18,8 +18,10 @@ jest.mock('../../../core/db', () => ({ cs: {} }));
 
 import {
     MAX_INGREDIENTS,
+    MAX_RECIPE_IMAGE_BYTES,
     MAX_RECIPE_TIME_S,
     normalizeRecipeDraft,
+    normalizeRecipeImage,
 } from '../draft';
 
 /** The smallest recipe the form accepts. */
@@ -179,5 +181,56 @@ describe('what a hand-written recipe cannot be', () => {
                 ingredients: [{ name: '' }, { quantity: 3, unit: 'g' }],
             })
         ).toThrow(/ingredient/);
+    });
+});
+
+/**
+ * The photo is the one part of a written recipe that is not a `Recipe` field: it
+ * rides in the request envelope (`{recipe: {...}, imageData}`), and the three
+ * states a client may send are what make an edit safe — an untouched title never
+ * carries a picture with it, and a removed one really disappears.
+ */
+describe('the household photo of a recipe', () => {
+    /** A data URL of `bytes` bytes of JPEG. */
+    const jpeg = (bytes: number) =>
+        `data:image/jpeg;base64,${Buffer.alloc(bytes).toString('base64')}`;
+
+    test('absent, removed and replaced are three different instructions', () => {
+        // Not sent: the store keeps what it has (the tab sets the field only
+        // when the photo was touched).
+        expect(normalizeRecipeImage(undefined)).toBeUndefined();
+        // Sent empty: the record goes back to having no photo of its own.
+        expect(normalizeRecipeImage(null)).toBeNull();
+        expect(normalizeRecipeImage('')).toBeNull();
+        // Sent a photo: the canonical data URL of those bytes.
+        expect(normalizeRecipeImage(jpeg(64))).toBe(jpeg(64));
+    });
+
+    test('the format is a closed set of the three a browser draws', () => {
+        expect(normalizeRecipeImage('data:image/png;base64,AAAA')).toBe(
+            'data:image/png;base64,AAAA'
+        );
+        expect(normalizeRecipeImage('data:image/webp;base64,AAAA')).toBe(
+            'data:image/webp;base64,AAAA'
+        );
+        // An SVG is not a photo, and it is the one image format a browser runs.
+        expect(() =>
+            normalizeRecipeImage('data:image/svg+xml;base64,PHN2Zz4=')
+        ).toThrow(/JPEG, PNG or WebP/);
+        // A remote URL is not a household photo: `imageUrl` is what carries the
+        // page's own picture.
+        expect(() =>
+            normalizeRecipeImage('https://assets.afcdn.com/poulet.jpg')
+        ).toThrow(/data URL/);
+        expect(() => normalizeRecipeImage(42)).toThrow(/data URL/);
+    });
+
+    test('the bytes are capped, at the cap itself and not below it', () => {
+        expect(() =>
+            normalizeRecipeImage(jpeg(MAX_RECIPE_IMAGE_BYTES + 1))
+        ).toThrow(/too big/);
+        expect(
+            normalizeRecipeImage(jpeg(MAX_RECIPE_IMAGE_BYTES))
+        ).toBe(jpeg(MAX_RECIPE_IMAGE_BYTES));
     });
 });

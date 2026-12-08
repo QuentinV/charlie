@@ -24,8 +24,15 @@ export function recipeSourceKey(source: RecipeSource, id: string): string {
 /** What a caller provides; the store owns the id, the folds and the stamps. */
 export type RecipeRecordInput = Omit<
     RecipeRecord,
-    '_id' | 'titleFold' | 'ingredientsFold' | 'createdAt' | 'updatedAt'
-> & { createdAt?: number };
+    '_id' | 'titleFold' | 'ingredientsFold' | 'createdAt' | 'updatedAt' | 'imageData'
+> & {
+    createdAt?: number;
+    /**
+     * The household's photo: `undefined` keeps the stored one, `null` removes it
+     * (`$unset` — a `$set` cannot delete a field), a data URL replaces it.
+     */
+    imageData?: string | null;
+};
 
 function folds(record: RecipeRecord): Pick<
     RecipeRecord,
@@ -46,17 +53,34 @@ export async function upsertRecipe(
     const existing = await cs.recipes.findOne({ sourceKey: input.sourceKey });
     const now = Date.now();
 
+    // The photo is the one field a caller may **remove**, so it never travels in
+    // the same bag as the rest: `$set` cannot delete a field, and a `null` left
+    // in the document is a photo no route can serve.
+    const { imageData, ...rest } = input;
+    // `null` (or an empty string) is "no photo of my own"; `undefined` is "I did
+    // not touch it", which keeps whatever is stored.
+    const removed = imageData === null || imageData === '';
+    const photo = removed ? null : (imageData ?? existing?.imageData);
+
     const record: RecipeRecord = {
-        ...input,
+        ...rest,
         _id: existing?._id ?? uuid(),
         ...folds(input as RecipeRecord),
         createdAt: existing?.createdAt ?? input.createdAt ?? now,
         updatedAt: now,
+        ...(photo ? { imageData: photo } : {}),
     };
 
     // Never `$set` `_id`: Mongo refuses to modify it.
     const { _id, ...fields } = record;
-    await cs.recipes.updateOne({ _id }, { $set: fields }, { upsert: true });
+    await cs.recipes.updateOne(
+        { _id },
+        {
+            $set: fields,
+            ...(removed ? { $unset: { imageData: '' } } : {}),
+        },
+        { upsert: true }
+    );
     return record;
 }
 

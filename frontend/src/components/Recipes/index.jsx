@@ -26,17 +26,38 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import EditIcon from '@mui/icons-material/Edit';
 import ShoppingCartIcon from '@mui/icons-material/ShoppingCart';
 import LinkIcon from '@mui/icons-material/Link';
+import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined';
+import LocalFireDepartmentIcon from '@mui/icons-material/LocalFireDepartment';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { api, apiStrict } from '../../api/charlie';
 import { RecipeBody } from '../RecipeBody';
 import { RecipeDialog } from './RecipeDialog';
+import { RecipeImage } from './RecipeImage';
 
 /** A pasted link or a search term: the field accepts both. */
 const isUrl = (value) => /^https?:\/\//i.test((value ?? '').trim());
 
 /** "4.7" â†’ "4,7" (the tab speaks French). */
 const frenchNumber = (value) => String(value).replace('.', ',');
+
+/**
+ * Seconds → "45 s" / "12 min" / "1 h 30".
+ *
+ * The words the recipe detail uses for its time chips, kept local for the same
+ * reason `frenchNumber` is: a component file only exports components, so a
+ * shared display helper is duplicated here rather than exported from
+ * `RecipeBody`.
+ */
+const formatDuration = (seconds) => {
+    if (!seconds) return '';
+    if (seconds < 60) return `${seconds} s`;
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return `${minutes} min`;
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? `${hours} h ${rest}` : `${hours} h`;
+};
 
 /**
  * Recettes tab.
@@ -476,11 +497,12 @@ export const Recipes = () => {
                                     alignItems: 'center',
                                 }}
                             >
-                                {record.imageUrl && (
-                                    <Box
-                                        component="img"
-                                        src={record.imageUrl}
-                                        alt=""
+                                {/* The household's photo when there is one, the
+                                    page's otherwise: `photoUrl` is a route
+                                    behind the auth gate, hence `RecipeImage`. */}
+                                {(record.photoUrl ?? record.imageUrl) && (
+                                    <RecipeImage
+                                        url={record.photoUrl ?? record.imageUrl}
                                         sx={{
                                             width: 72,
                                             height: 56,
@@ -495,54 +517,80 @@ export const Recipes = () => {
                                     <Typography variant="subtitle2" noWrap>
                                         {record.recipe?.title}
                                     </Typography>
-                                    <Typography
-                                        variant="caption"
-                                        color="text.secondary"
-                                        noWrap
-                                        sx={{ display: 'block' }}
+                                    {/* The row says the two times, not the
+                                        summary: what it takes to cook is what
+                                        the list is scanned for — the icon says
+                                        which of the two it is. */}
+                                    <Stack
+                                        direction="row"
+                                        spacing={1}
+                                        alignItems="center"
+                                        justifyContent="space-between"
+                                        sx={{ mt: 0.5 }}
                                     >
-                                        {record.summary}
-                                    </Typography>
+                                        <Stack
+                                            direction="row"
+                                            spacing={0.5}
+                                            useFlexGap
+                                            flexWrap="wrap"
+                                            sx={{ minWidth: 0 }}
+                                        >
+                                            {record.recipe?.prepTimeS > 0 && (
+                                                <Chip
+                                                    size="small"
+                                                    variant="outlined"
+                                                    icon={<TimerOutlinedIcon />}
+                                                    label={formatDuration(
+                                                        record.recipe
+                                                            .prepTimeS
+                                                    )}
+                                                />
+                                            )}
+                                            {record.recipe?.cookTimeS > 0 && (
+                                                <Chip
+                                                    size="small"
+                                                    variant="outlined"
+                                                    icon={
+                                                        <LocalFireDepartmentIcon />
+                                                    }
+                                                    label={formatDuration(
+                                                        record.recipe
+                                                            .cookTimeS
+                                                    )}
+                                                />
+                                            )}
+                                        </Stack>
+                                        <Stack
+                                            direction="row"
+                                            spacing={0.5}
+                                            sx={{ flexShrink: 0 }}
+                                        >
+                                            <Button
+                                                size="small"
+                                                onClick={() =>
+                                                    setSelected(record)
+                                                }
+                                            >
+                                                {t('recipes.open')}
+                                            </Button>
+                                            <Tooltip
+                                                title={t(
+                                                    'recipes.addToShopping'
+                                                )}
+                                            >
+                                                <IconButton
+                                                    size="small"
+                                                    disabled={busy}
+                                                    onClick={() =>
+                                                        addToShopping(record.id)
+                                                    }
+                                                >
+                                                    <ShoppingCartIcon fontSize="small" />
+                                                </IconButton>
+                                            </Tooltip>
+                                        </Stack>
+                                    </Stack>
                                 </Box>
-                                <Stack direction="row" spacing={0.5}>
-                                    <Button
-                                        size="small"
-                                        onClick={() => setSelected(record)}
-                                    >
-                                        {t('recipes.open')}
-                                    </Button>
-                                    <Tooltip title={t('recipes.addToShopping')}>
-                                        <IconButton
-                                            size="small"
-                                            disabled={busy}
-                                            onClick={() =>
-                                                addToShopping(record.id)
-                                            }
-                                        >
-                                            <ShoppingCartIcon fontSize="small" />
-                                        </IconButton>
-                                    </Tooltip>
-                                    <Tooltip title={t('common.edit')}>
-                                        <IconButton
-                                            size="small"
-                                            aria-label={t('common.edit')}
-                                            disabled={busy}
-                                            onClick={() => openEditor(record)}
-                                        >
-                                            <EditIcon fontSize="small" />
-                                        </IconButton>
-                                    </Tooltip>
-                                    <Tooltip title={t('common.delete')}>
-                                        <IconButton
-                                            size="small"
-                                            color="error"
-                                            disabled={busy}
-                                            onClick={() => askRemove(record)}
-                                        >
-                                            <DeleteOutlineIcon fontSize="small" />
-                                        </IconButton>
-                                    </Tooltip>
-                                </Stack>
                             </Paper>
                         ))}
                     </Stack>
@@ -557,11 +605,9 @@ export const Recipes = () => {
                 <DialogTitle>{selected?.recipe?.title ?? ''}</DialogTitle>
                 <DialogContent dividers>
                     <Stack spacing={2}>
-                        {selected?.imageUrl && (
-                            <Box
-                                component="img"
-                                src={selected.imageUrl}
-                                alt=""
+                        {(selected?.photoUrl ?? selected?.imageUrl) && (
+                            <RecipeImage
+                                url={selected.photoUrl ?? selected.imageUrl}
                                 sx={{
                                     maxHeight: 260,
                                     width: '100%',

@@ -709,7 +709,19 @@ export interface RecipeRecord {
     ingredientsFold?: string;
     /** Web sources only. */
     sourceUrl?: string;
+    /** The source page's own picture (a Marmiton URL), kept as provenance. */
     imageUrl?: string;
+    /**
+     * The household's **own** photo of the dish: a `data:` URL of a JPEG the
+     * browser resized (~50 kB), so a hand-written recipe has a picture and an
+     * imported one can be replaced. It lives on the document but **never in a
+     * payload**: `publicRecipe` (`skills/recipes/api.ts`) strips it and answers
+     * `photoUrl`, the route that serves it (`GET /api/recipes/:id/image`), so
+     * browsing the library costs no image bytes and no model ever sees one.
+     * Absent = the household has no photo of this recipe — `imageUrl` above is
+     * what shows, so a UI draws `photoUrl ?? imageUrl`.
+     */
+    imageData?: string;
     description?: string;
     category?: string;
     author?: string;

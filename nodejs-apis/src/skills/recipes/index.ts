@@ -15,7 +15,7 @@ import { v4 as uuid } from 'uuid';
 import { Recipe, RecipeRecord } from '../../types';
 import { log } from '../../manager/services/activities';
 import { foldName } from '../shopping/items.logic';
-import { normalizeRecipeDraft } from './draft';
+import { normalizeRecipeDraft, normalizeRecipeImage } from './draft';
 import {
     MAX_CANDIDATES,
     fetchMarmitonRecipe,
@@ -49,7 +49,7 @@ export type { RecipeDraft } from './draft';
 
 /** Follow-ups the UI and the agent offer on a stored recipe. */
 export const RECIPE_ACTIONS = [
-    { id: 'add-to-shopping', label: 'Ajouter aux courses' },
+    { id: 'add-to-shopping', label: 'Courses' },
 ];
 
 /** A search result, plus whether the household already saved it. */
@@ -245,6 +245,19 @@ export async function saveScannedRecipe(
     return record;
 }
 
+export interface ManualRecipeOptions {
+    /**
+     * The household's own photo of the dish, from the **request envelope** (a
+     * data URL to set, `null` to remove, absent to keep). It never travels inside
+     * the `Recipe` shape: a payload carrying megabytes in the middle of a domain
+     * object is a payload every other caller has to carry too, and the agent
+     * reads that shape.
+     */
+    image?: unknown;
+    /** Who wrote or edited it (the authenticated user, or the body's hint). */
+    user?: string;
+}
+
 /**
  * Write a recipe into the household library, by hand.
  *
@@ -259,16 +272,18 @@ export async function saveScannedRecipe(
  */
 export async function createManualRecipe(
     draft: unknown,
-    user?: string
+    options: ManualRecipeOptions = {}
 ): Promise<RecipeRecord> {
     const recipe = normalizeRecipeDraft(draft);
+    const imageData = normalizeRecipeImage(options.image);
 
     const record = await upsertRecipe({
         sourceKey: recipeSourceKey('manual', uuid()),
         source: 'manual',
         recipe,
         summary: summarizeRecipe(recipe),
-        ...(user ? { user } : {}),
+        ...(imageData !== undefined ? { imageData } : {}),
+        ...(options.user ? { user: options.user } : {}),
     });
 
     log('recipes', `Wrote the recipe « ${recipe.title} »`, {
@@ -276,6 +291,7 @@ export async function createManualRecipe(
             sourceKey: record.sourceKey,
             ingredients: recipe.ingredients.length,
             steps: recipe.steps.length,
+            ...(imageData ? { photo: true } : {}),
         },
     });
     return record;
@@ -290,18 +306,23 @@ export async function createManualRecipe(
  * the French one-liner from the new payload, so the library searches and the voice
  * speaks what is now stored.
  *
+ * The household's own photo follows the same rule as everything else the caller
+ * may not have touched: `options.image` is absent → it is kept, `null` → removed
+ * (an imported recipe shows its page's picture again), a data URL → replaced.
+ *
  * `undefined` when the id is unknown — the route answers 404. An invalid draft
  * writes nothing (it throws before the upsert).
  */
 export async function updateRecipe(
     id: string,
     draft: unknown,
-    user?: string
+    options: ManualRecipeOptions = {}
 ): Promise<RecipeRecord | undefined> {
     const existing = await getRecipe(id);
     if (!existing) return undefined;
 
     const recipe = normalizeRecipeDraft(draft);
+    const imageData = normalizeRecipeImage(options.image);
     const {
         _id,
         titleFold,
@@ -317,7 +338,10 @@ export async function updateRecipe(
         recipe,
         summary: summarizeRecipe(recipe, existing.rating),
         createdAt: existing.createdAt,
-        ...(user ? { user } : {}),
+        // An untouched photo is the stored one (it comes back through
+        // `provenance`); an explicit `null` overrides it and removes it.
+        ...(imageData !== undefined ? { imageData } : {}),
+        ...(options.user ? { user: options.user } : {}),
     });
 
     log('recipes', `Edited the recipe « ${recipe.title} »`, {
