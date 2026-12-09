@@ -1,11 +1,12 @@
 /*
  * The five pages of the 10.1" panel.
  *
- *   Overview   the active recipe and its step sub-component, plus the timer rack
+ *   Dashboard  the server-drawn dashboard push; a tap cycles its screens (first)
+ *   Overview   the active recipe — its step sub-component while it cooks, the recap
+ *              of the dish once it is done — plus the timer rack ("Cook")
  *   Recipes    the recipe library; a tap opens a recipe (REST cook.open)
  *   Courses    the read-only shopping list; a tap refreshes it (REST /api/shopping)
  *   Status     device diagnostics (RAM, Wi-Fi, sensors, Charlie link, ...)
- *   Dashboard  the server-drawn dashboard push; a tap cycles its screens
  *
  * Every page shares the same skeleton — a growing content column over a fixed
  * nav bar — and reserves the sticky header's height as top padding. A swipe
@@ -52,10 +53,18 @@ LV_FONT_DECLARE(echo_font_40);
 /* ---------------------------------------------------------------- geometry */
 
 #define ES_PAGE_PAD     16
-#define ES_NAV_H        96
+#define ES_NAV_H        80
 #define ES_STATUS_ROWS  16
 #define ES_TIMER_COLS   3
 #define ES_TIMER_ROWS   ((ES_TIMER_MAX + ES_TIMER_COLS - 1) / ES_TIMER_COLS)
+
+/* The recap of a finished dish: a few fixed rows — the total, a line per step, the
+ * steps the digest does not list, the timers and the notes. Fixed because the body
+ * is not scrollable and nothing may be measured at runtime: a refresh only prints
+ * text into rows that already exist. */
+#define ES_RECAP_ROWS      7
+#define ES_RECAP_STEP_ROWS 4 /*!< Step lines rows 1..4 hold (the last one counts). */
+#define ES_RECAP_LINE_MAX  112
 
 /* ------------------------------------------------------------------- state */
 
@@ -68,14 +77,32 @@ static uint32_t  s_shown_rev = 0xFFFFFFFFu;
 static lv_obj_t *s_nav[ES_PAGE_COUNT * ES_PAGE_COUNT];
 
 /* Overview. */
+static lv_obj_t *s_ov_kicker; /* The line over the title: what the page shows. */
 static lv_obj_t *s_ov_title;
 static lv_obj_t *s_ov_progress;
+/* The step sub-component: gone while the digest of a finished dish takes its place. */
+static lv_obj_t *s_ov_step_box;
 static lv_obj_t *s_ov_step_pos;
 static lv_obj_t *s_ov_step_text;
 static lv_obj_t *s_ov_step_next;
+/* The step's own timer button ("Minuteur 45 min"), up only while the step on screen
+ * announces a duration (`step_timer[idx].ms != 0`). */
+static lv_obj_t *s_ov_step_timer;
+static lv_obj_t *s_ov_step_timer_label;
+/* The digest of a finished dish, built where the step view sits. */
+static lv_obj_t *s_ov_recap;
+static lv_obj_t *s_ov_recap_line[ES_RECAP_ROWS];
+/* The action under the rack: "Terminer le plat" while a dish cooks, "Nouvelle
+ * recette" once it is done. Neither shows while the panel is idle. */
+static lv_obj_t *s_ov_finish;
+static lv_obj_t *s_ov_new;
 static lv_obj_t *s_ov_timer_time[ES_TIMER_MAX];
 static lv_obj_t *s_ov_timer_name[ES_TIMER_MAX];
 static lv_obj_t *s_ov_timer_card[ES_TIMER_MAX];
+/* The divider + heading above the rack: both go away when no timer is running,
+ * so the page is not a lone title over an empty grid of cards. */
+static lv_obj_t *s_ov_timers_div;
+static lv_obj_t *s_ov_timers_head;
 
 /* Recipes. */
 static lv_obj_t *s_rc_row[ES_RECIPE_MAX];
@@ -94,7 +121,7 @@ static lv_obj_t *s_sh_count;
 /* Status. */
 static lv_obj_t *s_st_name[ES_STATUS_ROWS];
 static lv_obj_t *s_st_value[ES_STATUS_ROWS];
-static uint32_t  s_st_beat_ms;
+static uint32_t  s_beat_ms;
 
 /* Dashboard (server `updateDisplays` push, 10.1" only). */
 static lv_obj_t *s_dash_canvas;
@@ -208,8 +235,8 @@ static lv_obj_t *build_body(lv_obj_t *scr)
 /* The nav bar: the same five buttons on every page. */
 static void build_nav_bar(lv_obj_t *scr, uint8_t page)
 {
-    static const char *const LABELS[ES_PAGE_COUNT] = {"Accueil", "Recettes", "Courses", "Reglages",
-                                                     "Tableau"};
+    static const char *const LABELS[ES_PAGE_COUNT] = {"Dashboard", "Cook", "Recettes", "Courses",
+                                                     "Status"};
 
     lv_obj_t *bar = lv_obj_create(scr);
     lv_obj_remove_style_all(bar);
@@ -246,14 +273,58 @@ static lv_obj_t *build_divider(lv_obj_t *parent)
 
 /* ---------------------------------------------------------- overview page */
 
+/*
+ * The step view's timer button: start the timer the step announces. The delay
+ * comes from the model — the server derived it with the same `primaryDurationMs()`
+ * as the voice path, so a tap starts exactly what "mets un minuteur" would — and
+ * the label is the step ("Etape 2"), which the timers service swaps by label:
+ * pressing again restarts *this* step's timer and never cancels another's.
+ */
+static void step_timer_cb(lv_event_t *e)
+{
+    (void)e;
+    es_active_t a;
+    if (!es_data_active_get(&a) || !a.active) {
+        return;
+    }
+    const int idx = a.step_index;
+    if (idx < 0 || idx >= a.step_count || a.step_timer[idx].ms == 0) {
+        return;
+    }
+    char label[ES_LABEL_MAX];
+    snprintf(label, sizeof(label), "Etape %d", idx + 1);
+    (void)es_data_start_timer(a.step_timer[idx].ms, label);
+}
+
+/*
+ * "Terminer le plat": Charlie stamps the end and publishes the recap. The REST
+ * task re-reads the session right away, so the digest comes up one round trip
+ * later and the panel never guesses what the recap holds.
+ */
+static void finish_cb(lv_event_t *e)
+{
+    (void)e;
+    (void)es_data_finish_recipe();
+}
+
+/* "Nouvelle recette": the session is forgotten on Charlie and the library comes
+ * up, where the next recipe is picked. */
+static void new_recipe_cb(lv_event_t *e)
+{
+    (void)e;
+    (void)es_data_close_session();
+    es_nav_post(ES_NAV_GOTO, ES_PAGE_RECIPES);
+}
+
 static void build_overview(lv_obj_t *body)
 {
-    es_label(body, "Recette en cours", &echo_font_16, ES_COL_MUTED);
+    s_ov_kicker = es_label(body, "", &echo_font_16, ES_COL_MUTED);
     s_ov_title = es_label(body, "", &echo_font_28, ES_COL_TEXT);
     lv_obj_set_width(s_ov_title, LV_PCT(100));
     s_ov_progress = es_label(body, "", &echo_font_16, ES_COL_MUTED);
 
-    lv_obj_t *step = lv_obj_create(body);
+    s_ov_step_box = lv_obj_create(body);
+    lv_obj_t *step = s_ov_step_box;
     lv_obj_remove_style_all(step);
     lv_obj_set_layout(step, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(step, LV_FLEX_FLOW_COLUMN);
@@ -270,8 +341,47 @@ static void build_overview(lv_obj_t *body)
     lv_obj_set_width(s_ov_step_next, LV_PCT(100));
     lv_label_set_long_mode(s_ov_step_next, LV_LABEL_LONG_MODE_WRAP);
 
-    build_divider(body);
-    es_label(body, "Minuteurs", &echo_font_16, ES_COL_MUTED);
+    /* The step's timer button: a full-width row, built once and hidden while the
+     * step on screen announces no duration. */
+    s_ov_step_timer = lv_obj_create(step);
+    lv_obj_remove_style_all(s_ov_step_timer);
+    lv_obj_set_layout(s_ov_step_timer, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(s_ov_step_timer, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_ov_step_timer, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_width(s_ov_step_timer, LV_PCT(100));
+    lv_obj_set_style_bg_color(s_ov_step_timer, lv_color_hex(ES_COL_SURFACE), 0);
+    lv_obj_set_style_bg_opa(s_ov_step_timer, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_ov_step_timer, 14, 0);
+    lv_obj_set_style_pad_all(s_ov_step_timer, 14, 0);
+    lv_obj_set_clickable(s_ov_step_timer, true);
+    lv_obj_set_scrollable(s_ov_step_timer, false);
+    lv_obj_add_event_cb(s_ov_step_timer, step_timer_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_ext_click_area(s_ov_step_timer, 8);
+    lv_obj_set_hidden(s_ov_step_timer, true);
+    s_ov_step_timer_label = es_label(s_ov_step_timer, "", &echo_font_20, ES_COL_ACCENT);
+
+    /* The digest of a finished dish: built where the step view sits, hidden while a
+     * dish cooks. Every row exists from the start — the body does not scroll — so a
+     * refresh only prints text into rows that are already laid out. */
+    s_ov_recap = lv_obj_create(body);
+    lv_obj_remove_style_all(s_ov_recap);
+    lv_obj_set_layout(s_ov_recap, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(s_ov_recap, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_ov_recap, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START);
+    lv_obj_set_width(s_ov_recap, LV_PCT(100));
+    lv_obj_set_style_flex_grow(s_ov_recap, 1, 0);
+    lv_obj_set_style_pad_row(s_ov_recap, 10, 0);
+    lv_obj_set_scrollable(s_ov_recap, false);
+    lv_obj_set_hidden(s_ov_recap, true);
+    for (int i = 0; i < ES_RECAP_ROWS; i++) {
+        s_ov_recap_line[i] = es_label(s_ov_recap, "", &echo_font_20, ES_COL_TEXT);
+        lv_obj_set_width(s_ov_recap_line[i], LV_PCT(100));
+    }
+
+    s_ov_timers_div = build_divider(body);
+    s_ov_timers_head = es_label(body, "Minuteurs", &echo_font_16, ES_COL_MUTED);
 
     for (int r = 0; r < ES_TIMER_ROWS; r++) {
         lv_obj_t *row = lv_obj_create(body);
@@ -313,9 +423,18 @@ static void build_overview(lv_obj_t *body)
         }
     }
 
-    lv_obj_t *pick = es_make_button(body, "Choisir une recette", &echo_font_20, es_nav_cb,
-                                    (void *)(intptr_t)ES_PAGE_RECIPES);
-    lv_obj_set_width(pick, LV_PCT(100));
+    /* The action under the rack: the dish is over ("Terminer le plat") or the cook
+     * moves on ("Nouvelle recette"). Idle: neither — the page just says to pick a
+     * recipe, and the library is a nav tab ("Recettes"). */
+    s_ov_finish = es_make_button(body, "Terminer le plat", &echo_font_20, finish_cb, NULL);
+    lv_obj_set_width(s_ov_finish, LV_PCT(100));
+    lv_obj_set_style_pad_ver(s_ov_finish, 13, 0);
+    lv_obj_set_hidden(s_ov_finish, true);
+
+    s_ov_new = es_make_button(body, "Nouvelle recette", &echo_font_20, new_recipe_cb, NULL);
+    lv_obj_set_width(s_ov_new, LV_PCT(100));
+    lv_obj_set_style_pad_ver(s_ov_new, 13, 0);
+    lv_obj_set_hidden(s_ov_new, true);
 }
 
 /* ----------------------------------------------------------- recipes page */
@@ -383,6 +502,7 @@ static void build_recipes(lv_obj_t *body)
 
     lv_obj_t *refresh = es_make_button(body, "Rafraichir", &echo_font_20, refresh_cb, NULL);
     lv_obj_set_width(refresh, LV_PCT(100));
+    lv_obj_set_style_pad_ver(refresh, 13, 0);
 }
 
 /* ----------------------------------------------------------- shopping page */
@@ -436,6 +556,7 @@ static void build_shopping(lv_obj_t *body)
 
     lv_obj_t *refresh = es_make_button(body, "Rafraichir", &echo_font_20, refresh_shop_cb, NULL);
     lv_obj_set_width(refresh, LV_PCT(100));
+    lv_obj_set_style_pad_ver(refresh, 13, 0);
 }
 
 /* ------------------------------------------------------------- status page */
@@ -451,7 +572,7 @@ static void build_status(lv_obj_t *body)
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_width(list, LV_PCT(100));
     lv_obj_set_style_flex_grow(list, 1, 0);
-    lv_obj_set_style_pad_row(list, 12, 0);
+    lv_obj_set_style_pad_row(list, 10, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
 
     for (int i = 0; i < ES_STATUS_ROWS; i++) {
@@ -462,6 +583,12 @@ static void build_status(lv_obj_t *body)
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_set_width(row, LV_PCT(100));
+        /* One compact line, exactly like the boot status screen: without an
+         * explicit height a bare lv_obj falls back to the class default
+         * (LV_DPI_DEF px), which leaves each row much taller than its text. */
+        lv_obj_set_height(row, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_all(row, 0, 0);
+        lv_obj_set_style_pad_column(row, 8, 0);
         lv_obj_set_scrollable(row, false);
         s_st_name[i] = es_label(row, "", &echo_font_16, ES_COL_MUTED);
         s_st_value[i] = es_label(row, "", &echo_font_16, ES_COL_TEXT);
@@ -690,11 +817,101 @@ static void build_dashboard(lv_obj_t *parent)
 
 /* --------------------------------------------------------------- refresh */
 
+/*
+ * The digest of a finished dish: what it cost, what each step lasted, the timers it
+ * used and what the cook said. The title above already names the recipe, so row 0 is
+ * the total, rows 1..ES_RECAP_STEP_ROWS are the steps — the first few, with the last
+ * row counting those the digest does not list — then one row for the timers and one
+ * for the notes. A row the digest does not fill is emptied: the rows are the layout,
+ * not the content, and nothing here is measured.
+ */
+static void refresh_recap(const es_active_t *a)
+{
+    char line[ES_RECAP_LINE_MAX];
+
+    char total[16];
+    es_fmt_hms(a->total_ms, total, sizeof(total));
+    snprintf(line, sizeof(line), "Duree totale : %s", total);
+    lv_label_set_text(s_ov_recap_line[0], line);
+
+    /* A step nobody reached has no measured time — the server's recap says so with
+     * `ms: 0` — and is reported as such, not as an instant step. */
+    const int listed = a->step_count > ES_RECAP_STEP_ROWS ? ES_RECAP_STEP_ROWS - 1 : a->step_count;
+    int       used   = 1;
+    for (int i = 0; i < listed && used < ES_RECAP_ROWS; i++) {
+        if (a->step_ms[i] > 0) {
+            char ms[16];
+            es_fmt_hms(a->step_ms[i], ms, sizeof(ms));
+            snprintf(line, sizeof(line), "Etape %d : %s", i + 1, ms);
+        } else {
+            snprintf(line, sizeof(line), "Etape %d : non faite", i + 1);
+        }
+        lv_label_set_text(s_ov_recap_line[used++], line);
+    }
+    if (a->step_count > listed && used < ES_RECAP_ROWS) {
+        snprintf(line, sizeof(line), "+ %d etapes", a->step_count - listed);
+        lv_label_set_text(s_ov_recap_line[used++], line);
+    }
+
+    /* The timers the dish used, then what the cook noted: appended into one line each
+     * and cut at what the line holds, rather than in the middle of an entry. */
+    if (a->recap_timer_count > 0 && used < ES_RECAP_ROWS) {
+        snprintf(line, sizeof(line), "Minuteurs : ");
+        size_t at = strlen(line);
+        for (int i = 0; i < a->recap_timer_count; i++) {
+            char        one[ES_LABEL_MAX + 24];
+            char        ms[16];
+            const char *name = a->recap_timers[i].label[0] ? a->recap_timers[i].label : "Minuteur";
+            es_fmt_hms(a->recap_timers[i].ms, ms, sizeof(ms));
+            snprintf(one, sizeof(one), "%s%s (%s)", i > 0 ? ", " : "", name, ms);
+            const size_t len = strlen(one);
+            if (at + len + 1 > sizeof(line)) {
+                break;
+            }
+            memcpy(line + at, one, len + 1);
+            at += len;
+        }
+        lv_label_set_text(s_ov_recap_line[used++], line);
+    }
+    if (a->note_count > 0 && used < ES_RECAP_ROWS) {
+        snprintf(line, sizeof(line), "Notes : ");
+        size_t at = strlen(line);
+        for (int i = 0; i < a->note_count; i++) {
+            const char  *sep = i > 0 ? " - " : "";
+            const size_t need = strlen(sep) + strlen(a->notes[i]) + 1;
+            if (at + need > sizeof(line)) {
+                break;
+            }
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s", sep, a->notes[i]);
+        }
+        lv_label_set_text(s_ov_recap_line[used++], line);
+    }
+
+    for (int i = used; i < ES_RECAP_ROWS; i++) {
+        lv_label_set_text(s_ov_recap_line[i], "");
+    }
+}
+
+/*
+ * The overview in its three states, all read from the model the panels share: a dish
+ * *cooking* (the step view, the step's own timer button and "Terminer le plat"), a
+ * dish *done* (its digest and "Nouvelle recette") and *idle* (the hint, no action —
+ * the library is a nav tab). The timer rack is the same in all three, so it is
+ * refreshed after the state-specific part.
+ */
 static void refresh_overview(void)
 {
     es_active_t a;
-    const bool active = es_data_active_get(&a);
-    if (active && a.step_count > 0) {
+    const bool  present = es_data_active_get(&a);
+    const bool  cooking = present && a.active && a.step_count > 0;
+    const bool  done    = present && a.finished && a.step_count > 0;
+
+    lv_obj_set_hidden(s_ov_step_box, !cooking);
+    lv_obj_set_hidden(s_ov_recap, !done);
+    lv_obj_set_hidden(s_ov_finish, !cooking);
+    lv_obj_set_hidden(s_ov_new, !done);
+
+    if (cooking) {
         int idx = a.step_index;
         if (idx < 0) {
             idx = 0;
@@ -702,6 +919,7 @@ static void refresh_overview(void)
             idx = a.step_count - 1;
         }
         char buf[ES_STEP_TEXT_MAX + 16];
+        lv_label_set_text(s_ov_kicker, "Recette en cours");
         lv_label_set_text(s_ov_title, a.title);
         snprintf(buf, sizeof(buf), "%d/%d", idx + 1, a.step_count);
         lv_label_set_text(s_ov_progress, buf);
@@ -714,7 +932,23 @@ static void refresh_overview(void)
         } else {
             lv_label_set_text(s_ov_step_next, "Derniere etape");
         }
+
+        /* Whether this step has a timer to start is the server's call: it derived
+         * `step_timer[idx]` from the same durations the voice path reads. */
+        if (a.step_timer[idx].ms > 0) {
+            snprintf(buf, sizeof(buf), "Minuteur %s", a.step_timer[idx].text);
+            lv_label_set_text(s_ov_step_timer_label, buf);
+            lv_obj_set_hidden(s_ov_step_timer, false);
+        } else {
+            lv_obj_set_hidden(s_ov_step_timer, true);
+        }
+    } else if (done) {
+        lv_label_set_text(s_ov_kicker, "Recette terminee");
+        lv_label_set_text(s_ov_title, a.title);
+        lv_label_set_text(s_ov_progress, "");
+        refresh_recap(&a);
     } else {
+        lv_label_set_text(s_ov_kicker, "Cuisine");
         lv_label_set_text(s_ov_title, "Aucune recette en cours");
         lv_label_set_text(s_ov_progress, "");
         lv_label_set_text(s_ov_step_pos, "");
@@ -738,6 +972,10 @@ static void refresh_overview(void)
             lv_obj_set_hidden(s_ov_timer_card[i], true);
         }
     }
+
+    /* No timer at all: the heading and its divider disappear with the rack. */
+    lv_obj_set_hidden(s_ov_timers_head, n == 0);
+    lv_obj_set_hidden(s_ov_timers_div, n == 0);
 }
 
 static void refresh_recipes(void)
@@ -860,7 +1098,7 @@ static void build_all(lv_display_t *disp)
     build_nav_bar(s_scr[ES_PAGE_DASHBOARD], ES_PAGE_DASHBOARD);
 
     lv_display_set_default(disp);
-    s_current = ES_PAGE_OVERVIEW;
+    s_current = ES_PAGE_DASHBOARD;
     lv_screen_load(s_scr[s_current]);
     refresh_nav();
     ESP_LOGI(TAG, "pages built (%d)", ES_PAGE_COUNT);
@@ -882,20 +1120,24 @@ void es_pages_tick(void)
         s_built = true;
         refresh_page(s_current);
         s_shown_rev = es_data_rev();
-        s_st_beat_ms = es_now_ms();
+        s_beat_ms = es_now_ms();
         return;
     }
 
     const uint32_t rev = es_data_rev();
     const uint32_t now = es_now_ms();
-    /* The status page also refreshes on a 1 s heartbeat: its values (RAM, RSSI,
-     * uptime) move without a model revision. */
-    const bool beat = (s_current == ES_PAGE_STATUS) && (now - s_st_beat_ms >= 1000u);
+    /* Two pages refresh on a 1 s heartbeat, because their values move without a
+     * model revision: the status page (RAM, RSSI, uptime) and the overview while
+     * a countdown runs. A push only carries the rack when it changes, so the
+     * panel ages `remaining_ms` itself (see es_data_timers_get). */
+    const bool beat = (now - s_beat_ms >= 1000u) &&
+                      (s_current == ES_PAGE_STATUS ||
+                       (s_current == ES_PAGE_OVERVIEW && es_data_timer_ticking()));
     if (rev != s_shown_rev || beat) {
         refresh_page(s_current);
         s_shown_rev = rev;
         if (beat) {
-            s_st_beat_ms = now;
+            s_beat_ms = now;
         }
     }
 }
@@ -914,7 +1156,7 @@ esp_err_t es_pages_show(uint8_t index)
     refresh_nav();
     refresh_page(index);
     s_shown_rev = es_data_rev();
-    s_st_beat_ms = es_now_ms();
+    s_beat_ms = es_now_ms();
     ESP_LOGD(TAG, "page %u", (unsigned)index);
     return ESP_OK;
 }

@@ -14,6 +14,11 @@
  *              monochrome here because `_updateDisplay()` never sets a colour).
  * `reserved` — the panel is painted by the firmware itself (the clock strip) and
  *              must never be sent in `updateDisplays`.
+ * `zoom`     — CSS pixels per device pixel of the preview (see
+ *              `panelDisplaySize()`). Omitted, a panel uses `PANEL_ZOOM`
+ *              (magnified); a large screen declares its own ratio — `1 / 3`
+ *              divides its size by three, `1 / 2` by two — so comparing which
+ *              one fits is a single value to flip in one panel row.
  *
  * IMPORTANT: the order of the `panels` array *is* the display order. It is not
  * the `k` order — the dashboard lists its panels as `k = 4, 3, 2, 1` so that
@@ -26,6 +31,7 @@
 export const PANEL_KIND = {
     OLED: 'oled',
     TFT: 'tft',
+    LCD : 'lcd'
 };
 
 /** A reserved panel is firmware-owned: read-only in the UI, stripped on save. */
@@ -40,6 +46,34 @@ const clockPanel = (w, h) => ({
     label: 'Clock strip',
     note: 'Driven by the firmware: shows the time, never refreshed by Charlie.',
 });
+
+/**
+ * CSS pixels per device pixel of a preview that declares no `zoom` of its own.
+ * The small panels are magnified: a 128×64 OLED is drawn 256×128 CSS px.
+ */
+export const PANEL_ZOOM = 2;
+
+/**
+ * CSS size of a panel preview.
+ *
+ * The canvas is drawn at the panel's own resolution (`w`×`h`), so its on-screen
+ * size comes from the panel's `zoom` — CSS pixels per device pixel. A panel that
+ * declares none uses `PANEL_ZOOM`; a large screen sets its own ratio (`1 / 3`
+ * divides its size by three) because at 1:1 a 1280 px panel does not fit the
+ * editor. Only the upper bound is derived from it: the canvas keeps
+ * `width: 100%`, so a narrow column still shrinks it further.
+ *
+ * @param {{ w: number, h: number, zoom?: number }} panel
+ * @returns {{ width: number, height: number, zoom: number }} CSS pixel size.
+ */
+export function panelDisplaySize(panel) {
+    const zoom = Number(panel?.zoom) > 0 ? Number(panel.zoom) : PANEL_ZOOM;
+    return {
+        width: Math.round(panel.w * zoom),
+        height: Math.round(panel.h * zoom),
+        zoom,
+    };
+}
 
 /**
  * Layouts keyed by the firmware `deviceType` reported by the echo device.
@@ -70,6 +104,23 @@ export const DEVICE_LAYOUTS = {
             { k: 1, w: 128, h: 64, kind: PANEL_KIND.OLED, label: 'Panel 1' },
             { k: 2, w: 128, h: 64, kind: PANEL_KIND.OLED, label: 'Panel 2' },
             { k: 3, w: 128, h: 160, kind: PANEL_KIND.TFT, label: 'TFT panel' },
+        ],
+    },
+    'echo-cook': {
+        title: 'Echo cook',
+        description:
+            'An 800×1280 LCD panel (10.1" DSI) — `cx`/`cy` are panel px of that portrait address space.',
+        gridTemplateAreas: `"k0"`,
+        gridTemplateColumns: '1fr',
+        panels: [
+            {
+                k: 0,
+                w: 800,
+                h: 1280,
+                kind: PANEL_KIND.LCD,
+                label: 'LCD panel',
+                zoom: 1 / 2,
+            },
         ],
     },
 };

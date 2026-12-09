@@ -18,6 +18,7 @@
 #include "sdkconfig.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -48,6 +49,13 @@ static bool ensure_lock(void)
     return s_lock != NULL;
 }
 
+/* Monotonic ms, like `es_now_ms()` in echo_screen.cpp: the rack's `at_ms`
+ * anchor and the ageing in `es_data_timers_get()` both run off it. */
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
 /* ---------------------------------------------------------------- mock seed */
 
 #if CONFIG_ECHO_SCREEN_USE_MOCK_DATA
@@ -63,6 +71,7 @@ static void seed_timer(int i, bool live, const char *label, uint32_t remaining_m
     snprintf(s_timers[i].label, sizeof(s_timers[i].label), "%s", label != NULL ? label : "");
     s_timers[i].remaining_ms = remaining_ms;
     s_timers[i].duration_ms = duration_ms;
+    s_timers[i].at_ms = now_ms(); /* the mock rack ticks with the real one */
 }
 
 static void seed_recipe(int i, const char *id, const char *title, const char *summary)
@@ -212,6 +221,7 @@ void es_data_timers_set(const echo_timers_t *push)
         return;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    const uint32_t at = now_ms(); /* one anchor for the whole rack */
     int count = push->count;
     if (count > ES_TIMER_MAX) {
         count = ES_TIMER_MAX;
@@ -222,6 +232,7 @@ void es_data_timers_set(const echo_timers_t *push)
         snprintf(s_timers[i].label, sizeof(s_timers[i].label), "%s", push->timers[i].label);
         s_timers[i].remaining_ms = push->timers[i].remaining_ms;
         s_timers[i].duration_ms = push->timers[i].duration_ms;
+        s_timers[i].at_ms = at;
     }
     s_timer_count = count;
     s_rev++;
@@ -237,7 +248,37 @@ int es_data_timers_get(es_timer_t *out, int max)
     int n = s_timer_count < max ? s_timer_count : max;
     memcpy(out, s_timers, (size_t)n * sizeof(out[0]));
     xSemaphoreGive(s_lock);
+
+    /* A push only carries the rack when it changes: age every live card from
+     * its anchor here, so the overview ticks the countdown on its own heartbeat.
+     * The model keeps the raw snapshot; only this copy is aged. */
+    const uint32_t now = now_ms();
+    for (int i = 0; i < n; i++) {
+        if (!out[i].live || out[i].at_ms == 0) {
+            continue;
+        }
+        const uint32_t elapsed = now - out[i].at_ms;
+        out[i].remaining_ms =
+            out[i].remaining_ms > elapsed ? out[i].remaining_ms - elapsed : 0;
+    }
     return n;
+}
+
+bool es_data_timer_ticking(void)
+{
+    if (!ensure_lock()) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ticking = false;
+    for (int i = 0; i < s_timer_count; i++) {
+        if (s_timers[i].live) {
+            ticking = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return ticking;
 }
 
 void es_data_displays_set(const echo_ha_displays_t *displays)
@@ -316,9 +357,11 @@ bool es_data_active_get(es_active_t *out)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_active;
-    bool active = s_active.active;
+    /* A finished dish is still a session the panel shows (its recap): only `false`
+     * means idle. The pages tell the two apart with `active` / `finished`. */
+    bool present = s_active.active || s_active.finished;
     xSemaphoreGive(s_lock);
-    return active;
+    return present;
 }
 
 void es_data_recipes_set(const es_recipe_t *recipes, int count)
@@ -381,7 +424,8 @@ void es_data_step_set(int index)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int count = s_active.step_count;
-    if (count > 0) {
+    /* A finished dish shows its recap, not its steps: there is no step to move. */
+    if (count > 0 && !s_active.finished) {
         if (index < 0) {
             index = 0;
         } else if (index > count - 1) {

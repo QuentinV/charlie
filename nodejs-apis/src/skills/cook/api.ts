@@ -12,7 +12,7 @@
  * turns open.
  */
 import { HttpError } from '../../errors';
-import { RestApis } from '../../types';
+import { RecipeIngredient, RestApis } from '../../types';
 import {
     addNote,
     addTimerNote,
@@ -26,8 +26,56 @@ import {
 } from '../../echo/cook/session';
 import { addRecipeToShopping, getRecipe } from '../recipes';
 import { newTimer } from '../timers/service';
+import { primaryDurationMs, shortDuration } from './steps';
 
-/** A session as JSON (no per-step timestamps table, just the useful view). */
+/** A quantity as the panels print it (`0.5` -> `0,5`, integers bare). */
+function amountText(quantity: number): string {
+    return String(Math.round(quantity * 100) / 100).replace('.', ',');
+}
+
+/**
+ * One ingredient as the panel and the 3.5-inch aux view print it: the amount
+ * first ("200 g farine"), the name last, the note in parentheses. Both panels
+ * show the string verbatim (`echo_screen_aux.cpp`), so the **server** owns the
+ * format — one line here and one recipe detail on the browser, never two
+ * renderings.
+ */
+function ingredientLine(ingredient: RecipeIngredient): string {
+    const amount = [
+        ingredient.quantity !== undefined ? amountText(ingredient.quantity) : '',
+        ingredient.unit ?? '',
+    ]
+        .filter(Boolean)
+        .join(' ');
+    const name = ingredient.note
+        ? `${ingredient.name} (${ingredient.note})`
+        : ingredient.name;
+    return amount ? `${amount} ${name}` : name;
+}
+
+/**
+ * The timer button of one step: the delay the voice path would start
+ * (`primaryDurationMs`, the longest duration the sentence names) and the text
+ * the panel prints ("1 h 30"), or `null` when the step names no duration — a
+ * step with no time has no button.
+ *
+ * The panel posts that `ms` straight back to `cook/:id/timer`, so a tapped
+ * button starts exactly the timer a spoken "mets un minuteur" would.
+ */
+function stepTimer(step: string): { ms: number; text: string } | null {
+    const ms = primaryDurationMs(step);
+    return ms === undefined ? null : { ms, text: shortDuration(ms) };
+}
+
+/**
+ * A session as JSON (no per-step timestamps table, just the useful view).
+ *
+ * `stepTexts` and `ingredients` are what the Echo's C++ pages render: the
+ * overview prints the steps and the 3.5-inch panel the ingredients, so the
+ * session must carry them, not just their counts (`echo_screen_rest.cpp`).
+ * `stepTimers` is the same idea for the step view's timer button: one entry per
+ * step, the delay to start and the text to print.
+ */
 function publicSession(key: string) {
     const session = getSession(key);
     if (!session) return null;
@@ -37,6 +85,9 @@ function publicSession(key: string) {
         title: session.title,
         step: session.stepIndex + 1,
         steps: session.steps.length,
+        stepTexts: session.steps,
+        stepTimers: session.steps.map(stepTimer),
+        ingredients: session.ingredients.map(ingredientLine),
         startedAt: session.startedAt,
         finishedAt: session.finishedAt,
         timers: session.timers.length,
@@ -108,7 +159,8 @@ const routes: RestApis = {
                 });
                 return { ok: true, timer: result.timer };
             },
-            description: 'Start a cooking timer on a session: {ms,label}',
+            description:
+                'Start a cooking timer on a session: {ms,label}; a label replaces the live timer of the same name',
         },
     },
 

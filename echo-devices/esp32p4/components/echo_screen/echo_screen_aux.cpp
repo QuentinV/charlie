@@ -161,7 +161,9 @@ static void update_clock(void)
 static void update_view(void)
 {
     es_active_t a;
-    const bool  active = es_data_active_get(&a);
+    /* A finished dish shows its recap on the 10.1" panel; this one has nothing to
+     * add, so it goes back to being the kitchen clock. */
+    const bool  active = es_data_active_get(&a) && a.active;
 
     if (active) {
         char prog[24];

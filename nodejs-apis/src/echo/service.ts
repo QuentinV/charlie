@@ -1,7 +1,28 @@
 import { connectedEchos } from './listen';
 
-async function sendToConnectedEchos(ip: string, object: any) {
+export async function sendToConnectedEchos(ip: string, object: any) {
     await connectedEchos[ip]?.send(JSON.stringify(object));
+}
+
+/**
+ * Send the same command to every echo currently connected.
+ *
+ * For a **push nobody asked for** (the `timers` rack, see `skills/timers`): the
+ * brain decided the state changed, so every panel that shows that state must be
+ * told — not only the echo the change came from. A socket that fails is logged
+ * and skipped: one dead device never blocks the others.
+ */
+export async function broadcastToConnectedEchos(object: any) {
+    const payload = JSON.stringify(object);
+    await Promise.all(
+        Object.keys(connectedEchos).map(async (ip) => {
+            try {
+                await connectedEchos[ip]?.send(payload);
+            } catch (e) {
+                console.log(`[echo] push to ${ip} failed:`, e);
+            }
+        })
+    );
 }
 
 export async function setWakeUpWordAccuracy(

@@ -89,6 +89,7 @@ changed a Kconfig `depends on` structure, not for a plain on/off toggle.
 | `CONFIG_ECHO_SCREEN_RECIPES_LIMIT` | Recipes kept in RAM (and shown on the recipes page) | `12` | `1`..`24` |
 | `CONFIG_ECHO_SCREEN_SHOPPING_REFRESH` | How often the shopping list is re-read over REST — only while the Courses page is on screen | `30000` | `5000` = poll hard, `600000` = 10 min |
 | `CONFIG_ECHO_SCREEN_SHOPPING_LIMIT` | Shopping items kept in RAM (and shown on the Courses page) | `24` | `1`..`32` |
+| `CONFIG_ECHO_SCREEN_ACTIVE_REFRESH` | How often the active cooking session is re-read over REST (`GET /api/cook/<id>`) — only while the Cook page is on screen, plus once on entry | `20000` | `5000` = poll hard, `600000` = 10 min |
 | `CONFIG_ECHO_SCREEN_USE_MOCK_DATA` | Seed a couple of timers/recipes at boot (bench, no server) | `y` | the model starts empty until the WebSocket push / REST read answers |
 | `CONFIG_ECHO_SCREEN_HEADER_ENABLED` | Sticky header on the 10.1" panel: clock, Charlie's state, last answer (`echo_screen_header.cpp`) | `y` | no band; pages start at the top of the panel again |
 | `CONFIG_ECHO_SCREEN_HEADER_HEIGHT` | Height of that band | `56` | — (reserved on every page as top padding) |

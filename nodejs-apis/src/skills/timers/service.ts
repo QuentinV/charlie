@@ -15,10 +15,20 @@
  * as PCM ahead of the sentence). And what rang stays visible for a while — the
  * last `TIMER_HISTORY` rings are kept here, in memory like the timers
  * themselves, for the kitchen announcements and voice answers.
+ *
+ * Every change of the rack (a new timer, a ring, a cancellation) is also pushed
+ * to **every connected echo** as a `timers` command (`echo/service.ts`), which
+ * the 10.1-inch panel renders as its timer cards. The payload, `panelTimers()`,
+ * is the creation order of the live timers and the rings, capped at
+ * `PANEL_TIMERS_MAX`.
  */
 import { randomUUID } from 'crypto';
 import { log } from '../../manager/services/activities';
 import { announce } from '../../echo/announce';
+import {
+    broadcastToConnectedEchos,
+    sendToConnectedEchos,
+} from '../../echo/service';
 import { sendPushNotifcation } from '../../core/notifications';
 import { t } from '../../tools/actions/langs';
 import { Timer } from '../../types';
@@ -69,6 +79,9 @@ export interface FinishedTimer {
     durationMs: number;
     /** Wall clock of the ring (`Date.now()`), printed as `- fini 12:34`. */
     firedAt: number;
+    /** When the timer was created, so the rack keeps **creation order** (a ring
+     *  and a live timer are one chronological list on the panel). */
+    createdAt: number;
     /** Recognized speaker who set it, if any (the web UI shows it). */
     user?: string;
 }
@@ -107,6 +120,71 @@ export function listTimers(): Timer[] {
     return [...timers.values()]
         .map(toTimer)
         .sort((a, b) => a.expiresAt - b.expiresAt);
+}
+
+/* -------------------------------------------------------------- panel push */
+
+/**
+ * How many timers the kitchen panel rack shows (matches the device's
+ * `ECHO_TIMERS_MAX` / `ES_TIMER_MAX`). The rack is a glance surface, not a log;
+ * the activity log is where the durable record lives.
+ */
+export const PANEL_TIMERS_MAX = 6;
+
+/** One card of the `timers` WebSocket push (`echo_ha` parses it verbatim). */
+export interface PanelTimer {
+    label?: string;
+    /** Milliseconds left; `0` on a done card. */
+    remainingMs: number;
+    /** The delay the timer was set for (a done card prints it as its "time"). */
+    durationMs: number;
+    /** True = the timer rang: the panel paints it in red. */
+    done: boolean;
+}
+
+interface OrderedTimer extends PanelTimer {
+    createdAt: number;
+}
+
+/**
+ * The rack the panels render: the **creation order** of the live timers and the
+ * rings, one chronological list (a timer set first stays left of a ring that
+ * happened after it), capped at `PANEL_TIMERS_MAX`.
+ */
+export function panelTimers(): PanelTimer[] {
+    const entries: OrderedTimer[] = [
+        ...[...timers.values()].map(toTimer).map((timer) => ({
+            createdAt: timer.createdAt,
+            label: timer.label,
+            remainingMs: timer.remainingMs,
+            durationMs: timer.durationMs,
+            done: false,
+        })),
+        ...finished.map((ring) => ({
+            createdAt: ring.createdAt,
+            label: ring.label,
+            remainingMs: 0,
+            durationMs: ring.durationMs,
+            done: true,
+        })),
+    ];
+
+    entries.sort((a, b) => a.createdAt - b.createdAt);
+    return entries.slice(0, PANEL_TIMERS_MAX).map(({ createdAt, ...card }) => card);
+}
+
+/** Push the rack to every connected echo (a change nobody asked for). */
+export function pushTimers(): void {
+    void broadcastToConnectedEchos({ c: 'timers', v: panelTimers() }).catch(
+        (e) => console.log('[timers] panel push failed:', e)
+    );
+}
+
+/** Push the rack to one echo (a device that just connected must catch up). */
+export function pushTimersToEcho(ip: string): void {
+    void sendToConnectedEchos(ip, { c: 'timers', v: panelTimers() }).catch((e) =>
+        console.log('[timers] panel push failed:', e)
+    );
 }
 
 /** Replace the live timer carrying this label, so "le minuteur des pâtes"
@@ -149,9 +227,14 @@ function fire(id: string): void {
         label,
         durationMs,
         firedAt: Date.now(),
+        createdAt: runtime.info.createdAt,
         ...(user ? { user } : {}),
     });
     if (finished.length > TIMER_HISTORY) finished.length = TIMER_HISTORY;
+
+    // The rack gained a done card: tell the panels before the (possibly slow)
+    // announcement, so the ring is visible even if the echo never answers.
+    pushTimers();
 
     const message = label
         ? `Minuteur "${label}" a sonné`
@@ -207,6 +290,9 @@ export function newTimer(request: CreateTimerRequest): CreateTimerResult {
     handle.unref?.();
     timers.set(id, { info, handle });
 
+    // The rack gained a card: every connected panel must show it.
+    pushTimers();
+
     return { ok: true, timer: { ...info, remainingMs: durationMs } };
 }
 
@@ -229,6 +315,10 @@ export function cancelTimer(idOrLabel?: string): Timer[] {
         timers.delete(id);
         cancelled.push(toTimer(runtime));
     }
+
+    if (cancelled.length) {
+        pushTimers(); // the rack lost a card
+    }
     return cancelled;
 }
 
@@ -237,6 +327,9 @@ export function cancelAll(): number {
     const count = timers.size;
     for (const runtime of timers.values()) clearTimeout(runtime.handle);
     timers.clear();
+    if (count) {
+        pushTimers(); // the rack is empty again
+    }
     return count;
 }
 

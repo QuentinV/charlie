@@ -22,6 +22,7 @@ import {
 } from './identity';
 import { EchoVersions } from '../types';
 import { maybeStartOta, maybeStartOtaForSilentDevice } from './ota';
+import { pushTimersToEcho } from '../skills/timers/service';
 
 export const connectedEchos: { [key: string]: any } = {};
 
@@ -194,6 +195,10 @@ export function setupEchoListen() {
                     );
                     
                     startScreenUpdatesForIp(ip);
+
+                    // A device that just connected must catch up on the timers
+                    // already running: the rack only changes when it is pushed.
+                    pushTimersToEcho(ip);
 
                     // Automatic OTA: fire-and-forget so a slow settings write
                     // never delays the socket handler. The previous document

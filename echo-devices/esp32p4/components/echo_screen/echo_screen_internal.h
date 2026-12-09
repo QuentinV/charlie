@@ -8,7 +8,9 @@
  *   timers   the WebSocket push (ECHO_EVT_TIMERS), parsed by echo_ha
  *   recipes  the REST API (GET /api/recipes)
  *   shopping the REST API (GET /api/shopping, read-only)
- *   active   the cooking session (REST / cook.* actions)
+ *   active   the cooking session (GET /api/cook/<id>; a recipe is opened with
+ *            /open, a step posted to /step, a timer started with /timer and the
+ *            dish finished with /finish or forgotten with DELETE /<id>)
  *
  * Every write raises a revision counter; the UI task (the echo_ui service hook)
  * notices the change and rewrites only the labels that moved. Writes never touch
@@ -43,6 +45,11 @@
 #define ES_SHOP_NAME_MAX 48
 #define ES_SHOP_QTY_MAX  24
 
+#define ES_STEP_TIMER_MAX 12 /*!< The step button's text: "1 h 30", "45 min".   */
+#define ES_RECAP_TIMER_MAX 4 /*!< Timers a finished dish's digest lists.          */
+#define ES_RECAP_NOTE_MAX  4 /*!< Notes the digest lists.                         */
+#define ES_RECAP_TEXT_MAX  64 /*!< One note kept for the digest.                  */
+
 /* Dashboard — the `updateDisplays` push (screensUpdates). Matches the echo_ha
  * payload caps so the copy is bounded. */
 #define ES_DASH_SCREEN_MAX 4 /*!< Dashboard screens kept (matches the push).  */
@@ -53,11 +60,11 @@
 
 /** The five pages of the 10.1" panel, in swipe order. */
 typedef enum {
-    ES_PAGE_OVERVIEW = 0, /*!< Timers + active recipe (with its step view). */
-    ES_PAGE_RECIPES  = 1, /*!< The recipe library.                          */
-    ES_PAGE_SHOPPING = 2, /*!< The read-only shopping list.                  */
-    ES_PAGE_STATUS   = 3, /*!< Device diagnostics.                          */
-    ES_PAGE_DASHBOARD = 4, /*!< Server dashboard push (screensUpdates).      */
+    ES_PAGE_DASHBOARD = 0, /*!< Server dashboard push (screensUpdates).      */
+    ES_PAGE_OVERVIEW  = 1, /*!< Timers + active recipe (with its step view). */
+    ES_PAGE_RECIPES   = 2, /*!< The recipe library.                          */
+    ES_PAGE_SHOPPING  = 3, /*!< The read-only shopping list.                  */
+    ES_PAGE_STATUS    = 4, /*!< Device diagnostics.                          */
     ES_PAGE_COUNT
 } es_page_t;
 
@@ -69,6 +76,7 @@ typedef struct {
     char     label[ES_LABEL_MAX];
     uint32_t remaining_ms; /*!< Live only.                                    */
     uint32_t duration_ms;  /*!< Total delay the timer was set for.            */
+    uint32_t at_ms;        /*!< Monotonic ms of the push that set it.         */
 } es_timer_t;
 
 /** One library row. */
@@ -78,9 +86,40 @@ typedef struct {
     char summary[ES_SUMMARY_MAX];
 } es_recipe_t;
 
-/** The recipe being cooked, with the steps and ingredients the panels show. */
+/**
+ * The timer one step can start, as the step view's button needs it: `ms == 0`
+ * when the step announces no duration (no button), the delay to start otherwise,
+ * and the text the button prints (`"1 h 30"`, `"45 min"`).
+ *
+ * Both come from the server (`stepTimers` of GET /api/cook/<id>), derived with
+ * the same `primaryDurationMs()` the voice path uses, and the delay is posted
+ * back verbatim to `POST /api/cook/<id>/timer`: the button starts exactly the
+ * timer a spoken request would.
+ */
 typedef struct {
-    bool active;
+    uint32_t ms;
+    char     text[ES_STEP_TIMER_MAX];
+} es_step_timer_t;
+
+/** One timer a finished dish's digest lists. */
+typedef struct {
+    char     label[ES_LABEL_MAX];
+    uint32_t ms;
+} es_recap_timer_t;
+
+/**
+ * The recipe being cooked, with the steps and ingredients the panels show — and,
+ * once the dish is done, its recap (`finished`), which the overview prints in
+ * place of the step sub-component until the session is closed.
+ *
+ * `active` and `finished` are never both true: `active` is the live step view,
+ * `finished` the digest of a dish that is over. `es_data_active_get()` reports
+ * the session for either, so the pages tell "a dish to show" from idle with
+ * those two flags.
+ */
+typedef struct {
+    bool active;   /*!< Live: the overview shows the step view.     */
+    bool finished; /*!< Done: the overview shows the recap instead. */
     char id[ES_ID_MAX];
     char title[ES_TITLE_MAX];
 
@@ -88,8 +127,19 @@ typedef struct {
     char steps[ES_STEP_MAX][ES_STEP_TEXT_MAX];
     int  step_index; /*!< Step on screen (0-based). */
 
+    es_step_timer_t step_timer[ES_STEP_MAX]; /*!< Per-step timer button. */
+
     int  ingredient_count;
     char ingredients[ES_ING_MAX][ES_ING_TEXT_MAX]; /*!< Display-ready lines. */
+
+    /* The recap of a finished dish (the `recap` member of GET /api/cook/<id>):
+     * how long it took, what each step lasted, the timers it used and the notes. */
+    uint32_t         total_ms; /*!< Opening the recipe to finishing it.     */
+    uint32_t         step_ms[ES_STEP_MAX]; /*!< Per-step duration, 0 = instant. */
+    int              recap_timer_count;
+    es_recap_timer_t recap_timers[ES_RECAP_TIMER_MAX];
+    int              note_count;
+    char             notes[ES_RECAP_NOTE_MAX][ES_RECAP_TEXT_MAX];
 } es_active_t;
 
 /** One read-only shopping-list row. */
@@ -123,8 +173,13 @@ void es_data_init(void);
 /** Replace the timer rack from an ECHO_EVT_TIMERS push (event-loop task). */
 void es_data_timers_set(const echo_timers_t *timers);
 
-/** Copy the timer rack. Returns the count. UI task. */
+/** Copy the timer rack; live cards' `remaining_ms` is aged to the call instant
+ *  (`at_ms`), so the panel ticks the countdown between pushes. Returns the
+ *  count. UI task. */
 int  es_data_timers_get(es_timer_t *out, int max);
+
+/** True while the rack holds at least one live countdown. UI task. */
+bool es_data_timer_ticking(void);
 
 /** Replace the dashboard from an ECHO_EVT_HA_DISPLAYS push (event-loop task). */
 void es_data_displays_set(const echo_ha_displays_t *displays);
@@ -138,7 +193,9 @@ int  es_data_recipes_get(es_recipe_t *out, int max);
 /** Copy the shopping list. Returns the count. UI task. */
 int  es_data_shopping_get(es_shop_item_t *out, int max);
 
-/** Copy the active cooking session; returns false when nothing is cooking. */
+/** Copy the cooking session and report whether the panel has one to show: a
+ *  live dish (`active`) *or* a finished one (`finished`, its recap). Only
+ *  `false` means idle, so the pages tell the two apart with those flags. UI task. */
 bool es_data_active_get(es_active_t *out);
 
 /** Replace the library (REST task). */
@@ -150,7 +207,8 @@ void es_data_shopping_set(const es_shop_item_t *items, int count);
 /** Replace the active session (REST task). */
 void es_data_active_set(const es_active_t *active);
 
-/** Move the active step (clamped); bumps the revision. UI task. */
+/** Move the active step (clamped) while a dish is cooking; a finished dish shows
+ *  a recap and keeps its step. Bumps the revision. UI task. */
 void es_data_step_set(int index);
 
 /** Monotonic counter bumped on every model change. UI task. */
@@ -162,11 +220,26 @@ esp_err_t es_data_open_recipe(const char *id);
 /** Ask Charlie to start a kitchen timer (REST, fire-and-forget). Any task. */
 esp_err_t es_data_start_timer(uint32_t ms, const char *label);
 
-/** Ask for the library to be re-read (REST). Any task. */
+/** Ask Charlie to finish the dish (REST, fire-and-forget) and re-read the
+ *  session, so the recap lands in the model and the overview paints it. Any task. */
+esp_err_t es_data_finish_recipe(void);
+
+/** Ask Charlie to forget the session (REST, fire-and-forget): the panels go back
+ *  to their idle state. Any task. */
+esp_err_t es_data_close_session(void);
+
+/** Ask Charlie for the library to be re-read (REST). Any task. */
 esp_err_t es_data_recipes_refresh(void);
 
-/** Ask for the shopping list to be re-read (REST). Any task. */
+/** Ask Charlie for the shopping list to be re-read (REST). Any task. */
 esp_err_t es_data_shopping_refresh(void);
+
+/** Ask Charlie for the active cooking session to be re-read (REST). Any task. */
+esp_err_t es_data_active_refresh(void);
+
+/** Move the active step on Charlie (REST, fire-and-forget) *and* locally, so
+ *  the panel paints at once and a voice turn finds the same step. Any task. */
+esp_err_t es_data_step_post(int index);
 
 /* ---------------------------------------------------------------- navigation */
 

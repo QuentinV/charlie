@@ -328,11 +328,18 @@ static esp_err_t panel_set_brightness(esp_lcd_panel_t *panel, int brightness)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-/* One display row in the controller wire format. Internal RAM so SPI DMA never touches PSRAM. */
-#define SPI_LINE_BYTES (SPI_H_RES * SPI_BYTES_PIXEL)
-static uint8_t s_line_buf[SPI_LINE_BYTES];
+/* Colour staging buffer in the controller's wire format. Internal RAM so SPI DMA
+ * never touches PSRAM. It holds SPI_CHUNK_ROWS rows, so the blit path converts
+ * and sends a few rows per SPI transaction instead of one: every
+ * `esp_lcd_panel_io_tx_color()` takes and releases the shared SPI bus lock, and a
+ * 480-row aux frame used to cost 480 of them. 8 rows = 7680 B at 320 px (the
+ * portrait panel), 11520 B at 480 px in the ILI9488 RGB666 format. */
+#define SPI_CHUNK_ROWS   8
+#define SPI_LINE_BYTES   (SPI_H_RES * SPI_BYTES_PIXEL)
+#define SPI_CHUNK_BYTES  (SPI_CHUNK_ROWS * SPI_LINE_BYTES)
+static uint8_t s_chunk_buf[SPI_CHUNK_BYTES];
 
-/* Serialise one RGB565 pixel into the line buffer in the controller's wire
+/* Serialise one RGB565 pixel into the staging buffer in the controller's wire
  * format: RGB565 big-endian for ST7796, 18-bit RGB666 for the ILI9488. */
 static inline void store_pixel(uint8_t *dst, uint16_t c)
 {
@@ -357,7 +364,7 @@ static esp_err_t spi_selftest_rect(int x0, int y0, int x1, int y1, uint16_t rgb5
     const int w = x1 - x0;
     const int h = y1 - y0;
     for (int i = 0; i < w; i++) {
-        store_pixel(s_line_buf + (size_t)i * SPI_BYTES_PIXEL, rgb565);
+        store_pixel(s_chunk_buf + (size_t)i * SPI_BYTES_PIXEL, rgb565);
     }
     esp_err_t err = set_window(x0, y0, x1, y1);
     if (err == ESP_OK) {
@@ -367,7 +374,7 @@ static esp_err_t spi_selftest_rect(int x0, int y0, int x1, int y1, uint16_t rgb5
         return err;
     }
     for (int row = 0; row < h; row++) {
-        err = esp_lcd_panel_io_tx_color(s_panel.io, -1, s_line_buf,
+        err = esp_lcd_panel_io_tx_color(s_panel.io, -1, s_chunk_buf,
                                         (size_t)w * SPI_BYTES_PIXEL);
         if (err != ESP_OK) {
             return err;
@@ -549,6 +556,8 @@ static esp_err_t blit_rgb565(int x0, int y0, int x1, int y1, const uint16_t *pix
 
     const int width = x1 - x0;
     const int height = y1 - y0;
+    const size_t stride = (size_t)width * SPI_BYTES_PIXEL;
+    const int rows_per_chunk = (int)(sizeof(s_chunk_buf) / stride);
 
     esp_err_t err = set_window(x0, y0, x1, y1);
     if (err == ESP_OK) {
@@ -558,15 +567,21 @@ static esp_err_t blit_rgb565(int x0, int y0, int x1, int y1, const uint16_t *pix
         return err;
     }
 
-    /* Send one RGB666 row at a time from internal RAM, waiting for DMA between
-     * rows so the shared line buffer can safely be rewritten. */
-    for (int row = 0; row < height; row++) {
-        const uint16_t *src = pixels + (size_t)row * (size_t)width;
-        for (int i = 0; i < width; i++) {
-            store_pixel(s_line_buf + (size_t)i * SPI_BYTES_PIXEL, src[i]);
+    /* Convert and send `rows_per_chunk` rows at a time, waiting for the DMA
+     * between chunks so the staging buffer can safely be rewritten. Rows are
+     * packed with no padding: a partial-width flush writes `stride` bytes per
+     * row, not a full panel line. */
+    for (int row = 0; row < height; ) {
+        const int rows = (height - row) < rows_per_chunk ? (height - row) : rows_per_chunk;
+        for (int r = 0; r < rows; r++) {
+            const uint16_t *src = pixels + (size_t)(row + r) * (size_t)width;
+            uint8_t *dst = s_chunk_buf + (size_t)r * stride;
+            for (int i = 0; i < width; i++) {
+                store_pixel(dst + (size_t)i * SPI_BYTES_PIXEL, src[i]);
+            }
         }
-        err = esp_lcd_panel_io_tx_color(s_panel.io, -1, s_line_buf,
-                                        (size_t)width * SPI_BYTES_PIXEL);
+        err = esp_lcd_panel_io_tx_color(s_panel.io, -1, s_chunk_buf,
+                                        (size_t)rows * stride);
         if (err != ESP_OK) {
             return err;
         }
@@ -574,6 +589,7 @@ static esp_err_t blit_rgb565(int x0, int y0, int x1, int y1, const uint16_t *pix
         if (err != ESP_OK) {
             return err;
         }
+        row += rows;
     }
     return ESP_OK;
 }
@@ -585,7 +601,7 @@ esp_err_t echo_display_spi_fill_rgb565(uint16_t rgb565)
     }
 
     for (int i = 0; i < SPI_H_RES; i++) {
-        store_pixel(s_line_buf + (size_t)i * SPI_BYTES_PIXEL, rgb565);
+        store_pixel(s_chunk_buf + (size_t)i * SPI_BYTES_PIXEL, rgb565);
     }
 
     esp_err_t err = set_window(0, 0, SPI_H_RES, SPI_V_RES);
@@ -597,7 +613,7 @@ esp_err_t echo_display_spi_fill_rgb565(uint16_t rgb565)
     }
 
     for (int row = 0; row < SPI_V_RES; row++) {
-        err = esp_lcd_panel_io_tx_color(s_panel.io, -1, s_line_buf,
+        err = esp_lcd_panel_io_tx_color(s_panel.io, -1, s_chunk_buf,
                                         (size_t)SPI_LINE_BYTES);
         if (err != ESP_OK) {
             return err;

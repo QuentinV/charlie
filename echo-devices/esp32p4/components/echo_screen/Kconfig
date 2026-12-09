@@ -59,6 +59,19 @@ menu "Echo kitchen screen"
             Maximum number of shopping items the REST task keeps in RAM (and
             therefore the number the shopping page can show).
 
+    config ECHO_SCREEN_ACTIVE_REFRESH
+        int "Active recipe refresh interval (ms)"
+        default 20000
+        range 5000 600000
+        depends on ECHO_SCREEN_ENABLED
+        help
+            How often the Cook page re-reads the active cooking session
+            (GET /api/cook/<id>) while it is on screen. A swipe posts the step to
+            Charlie, and a voice turn or the browser can open, move or finish the
+            dish, so the panel re-reads the session rather than trusting its own
+            copy. The read also happens once, immediately, when the page is
+            entered.
+
     config ECHO_SCREEN_USE_MOCK_DATA
         bool "Seed the screen with mock data"
         default y

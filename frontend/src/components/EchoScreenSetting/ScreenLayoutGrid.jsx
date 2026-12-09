@@ -32,7 +32,6 @@ import { ScreenCanvas } from './ScreenCanvas';
  * @param {(k: number) => void} props.onAddText
  * @param {boolean} props.preview
  * @param {Record<string, string>} props.overrides
- * @param {number} [props.scale]
  */
 export const ScreenLayoutGrid = ({
     panels,
@@ -45,7 +44,6 @@ export const ScreenLayoutGrid = ({
     onAddText,
     preview,
     overrides,
-    scale = 2,
 }) => {
     const { t } = useTranslation();
     return (
@@ -143,7 +141,6 @@ export const ScreenLayoutGrid = ({
                             preview={preview}
                             overrides={overrides}
                             readOnly={reserved}
-                            scale={scale}
                         />
 
                         <Typography variant="caption" color="text.secondary">

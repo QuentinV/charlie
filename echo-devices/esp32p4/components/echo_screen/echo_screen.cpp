@@ -50,6 +50,11 @@ static uint32_t  s_shop_next_ms; /*!< When the next shopping poll is due. */
 /* The recipe library: read once on entering the page, never polled. */
 static uint8_t   s_recipes_seen; /*!< Page at the previous UI sample.  */
 
+/* The active cooking session: re-read on entering the Cook page, then on its own
+ * cadence (a voice turn can move the step while the page is on screen). */
+static uint8_t   s_active_seen;    /*!< Page at the previous UI sample.  */
+static uint32_t  s_active_next_ms; /*!< When the next session read is due. */
+
 /* ------------------------------------------------------------- navigation */
 
 void es_nav_post(es_nav_kind_t kind, int arg)
@@ -73,11 +78,15 @@ static void apply_nav(const es_nav_req_t *req)
         return;
     }
 
-    /* Swipe: inside the steps while a recipe is cooking on the overview, a page
-     * change everywhere else. */
+    /* Swipe: inside the steps while a recipe is *cooking* on the overview, a page
+     * change everywhere else — a finished dish shows its recap, not its steps. */
     es_active_t a;
-    if (es_pages_current() == ES_PAGE_OVERVIEW && es_data_active_get(&a) && a.step_count > 1) {
-        es_data_step_set(a.step_index + req->arg);
+    const bool  cooking = es_pages_current() == ES_PAGE_OVERVIEW && es_data_active_get(&a) &&
+                         a.active && a.step_count > 1;
+    if (cooking) {
+        /* Server-authoritative: the step is painted now and posted to Charlie, so
+         * a voice turn ("on en est ou ?") reads the same step. */
+        (void)es_data_step_post(a.step_index + req->arg);
         return; /* the service tick refreshes the step labels */
     }
 
@@ -125,8 +134,21 @@ static void service_hook(void *ctx)
     if (page == ES_PAGE_RECIPES && s_recipes_seen != ES_PAGE_RECIPES) {
         (void)es_data_recipes_refresh();
     }
+
+    /* The active cooking session is read when the Cook page comes on screen, then
+     * on its own cadence: a voice turn or a browser can open a recipe, move a
+     * step or finish the dish while the page is up. */
+    if (page == ES_PAGE_OVERVIEW) {
+        const uint32_t now = es_now_ms();
+        if (s_active_seen != ES_PAGE_OVERVIEW || now >= s_active_next_ms) {
+            (void)es_data_active_refresh();
+            s_active_next_ms = now + (uint32_t)CONFIG_ECHO_SCREEN_ACTIVE_REFRESH;
+        }
+    }
+
     s_shop_seen = page;
     s_recipes_seen = page;
+    s_active_seen = page;
 }
 
 /* --------------------------------------------------------------- gestures */

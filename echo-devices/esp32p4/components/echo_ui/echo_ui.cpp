@@ -43,9 +43,32 @@ static const char *TAG = "echo_ui";
  * renderer plus the RGB565 flush path peaks near 12 KiB here, so keep ~2x
  * headroom. CONFIG_ESP_SYSTEM_HW_STACK_GUARD stays armed and will panic again
  * if this ever becomes tight - check UI_HWM_LOG_PERIOD_MS below for the
- * measured figure. */
+ * measured figure.
+ *
+ * The `echo_screen` pages copy the whole `es_active_t` (~8 KB: 24 steps of 200 B,
+ * their timer buttons, the ingredient lines and a finished dish's recap) onto this
+ * stack in their refresh functions, so raising `ES_STEP_MAX` costs here too - a
+ * targeted accessor per field (`echo_screen_data.cpp`) is the way out. */
 #define UI_TASK_STACK      24576
 #define UI_TASK_PRIO       3
+/* The UI task is pinned to the core the 3.5" panel's SPI interrupt lives on.
+ *
+ * `esp_lcd_panel_io_spi` releases the SPI bus (`spi_device_release_bus()`) right
+ * after queueing the colour DMA, so the transfer keeps running in the bus lock's
+ * "background". ESP-IDF's `spi_bus_lock.c` clears `lock->acquiring_dev` from that
+ * release path (schedule_core cases "no lock owner left, BG still active") while
+ * the SPI ISR's `bg_exit_core()` re-reads `lock->acquiring_dev` and dereferences
+ * it without a NULL check. Two cores reaching that window = Load access fault at
+ * address 0 (`xSemaphoreGiveFromISR(NULL)`), i.e. a random reboot after minutes
+ * of cooking (seen on 2026-12-09, `MEPC ... bg_exit_core`). IDF master fixes the
+ * re-read; the packaged framework does not.
+ *
+ * The race needs the release (this task) and the ISR to run simultaneously, so
+ * keeping this task on the ISR's core closes it: `spi_bus_initialize()` runs in
+ * `echo_display_spi_init()` from app_main, which CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0
+ * pins to CPU0. Every panel pixel write must stay on this task (LVGL flush, boot
+ * screen fill, service hooks); a writer on the other core reopens the window. */
+#define UI_TASK_CORE       0
 #define UI_MIN_PERIOD_MS   10
 #define UI_MAX_PERIOD_MS   40
 /* Pixels of drift before a tap becomes a drag. The LVGL default is 25 px, and on
@@ -66,7 +89,7 @@ static const char *TAG = "echo_ui";
 
 /* Partial render buffers. LVGL renders in chunks, so these bound RAM use. */
 #define UI_MAIN_BUF_LINES 80 /* 800 x 80 x 2 = 128000 B, PSRAM */
-#define UI_AUX_BUF_LINES  40 /* 480 x 40 x 2 =  38400 B, internal */
+#define UI_AUX_BUF_LINES  40 /* 320 x 40 x 2 =  25600 B, internal (portrait) */
 
 /* Message screen copy limits (the command queue copies these). */
 #define UI_MSG_TITLE_MAX 48
@@ -444,8 +467,8 @@ esp_err_t echo_ui_init(void)
         }
     }
 
-    if (xTaskCreate(ui_task, "echo_ui", UI_TASK_STACK, NULL, UI_TASK_PRIO,
-                    &s_ui_task) != pdPASS) {
+    if (xTaskCreatePinnedToCore(ui_task, "echo_ui", UI_TASK_STACK, NULL, UI_TASK_PRIO,
+                                &s_ui_task, UI_TASK_CORE) != pdPASS) {
         ESP_LOGE(TAG, "UI task not created");
         return ESP_ERR_NO_MEM;
     }
