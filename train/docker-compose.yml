@@ -1,0 +1,43 @@
+# Router LoRA training — a build tool, not part of the deployment.
+#
+#   ./train/train.sh                       # regenerate the corpus, then train
+#   ./train/train.sh --check               # validate the prompt, no GPU needed
+#   ./train/train.sh --epochs 4 --batch 4  # anything after is passed to the script
+#
+# Kept out of docker-compose.yml / docker-compose-gpu.yml on purpose: a normal
+# deployment never needs a GPU training image, and this one is ~5 GB.
+services:
+    # Validates the corpus and renders the prompt with the real chat template.
+    # No GPU reservation, so it runs anywhere.
+    check:
+        image: charlie-router-train
+        build:
+            context: .
+            dockerfile: Dockerfile
+        volumes:
+            - ./dataset:/work/dataset:ro
+        command: ['--check']
+
+    train:
+        image: charlie-router-train
+        build:
+            context: .
+            dockerfile: Dockerfile
+        volumes:
+            # The corpus `yarn router-dataset` wrote: read-only, so a training run
+            # can never edit the data it is being judged on.
+            - ./dataset:/work/dataset:ro
+            # Adapter + merged model, on the host (gitignored).
+            - ./out:/work/out
+            # The checkpoint downloads once and survives a rebuild.
+            - hf-cache:/cache/huggingface
+        deploy:
+            resources:
+                reservations:
+                    devices:
+                        - driver: nvidia
+                          count: all
+                          capabilities: ['gpu']
+
+volumes:
+    hf-cache:

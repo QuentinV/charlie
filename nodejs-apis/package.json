@@ -10,7 +10,9 @@
     "generate-webpush-keys": "tsx src/generate-webpush-keys.ts",
     "echo-test": "tsx src/echo/audio_test.ts",
     "automations": "tsx src/automations/probe.ts",
-    "webcam": "tsx src/cameras/webcam.ts"
+    "webcam": "tsx src/cameras/webcam.ts",
+        "router-probe": "tsx src/ai/router/probe.ts",
+        "router-dataset": "tsx src/ai/router/export.ts"
   },
   "repository": {
     "type": "git",

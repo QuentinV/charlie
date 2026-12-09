@@ -11,6 +11,25 @@ One `llama-server` container serves **several models** thanks to llama.cpp's
 | `qwen3-1.7b` (Qwen3)      | background jobs — the shopping list restructurer |
 | `qwen3vl-4b` (Qwen3-VL-4B)| image description (multimodal, `mmproj`)     |
 | `smolvlm-500m` (SmolVLM2-500M-Video) | fast camera-event description (live vision, GPU-offloaded) |
+| `functiongemma-270m` (FunctionGemma-270M) | the action router: every spoken turn is one tool call (`nodejs-apis/src/ai/router`) |
+
+`functiongemma-270m` is the smallest thing here and the most latency-critical:
+it decides which action an utterance asks for, so it is requested on every voice
+turn and must stay warm. `Q4_K_M` (~170 MB) is the shipped quant because on a
+2-core CPU a decision is bandwidth-bound — most of the parameters are the
+262144-token vocabulary, so every generated token reads most of the file. Keep
+`Q8_0` as the quality reference when comparing datasets: change one model id in
+`LLM_MODELS` and re-run the router probe, nothing else. Its prompt is split in a
+static prefix (instructions + tool declarations, byte-identical every request) and
+a small volatile window, so llama.cpp serves the prefix from its KV cache; the
+brain prefills it once at boot (`warmRouter()`), and a cold prefill is the one
+thing that would make a 2-core box feel slow.
+
+The stock checkpoint routes French **badly** (measured: 4.9 % full match on the
+63-case matrix, see `router_plan.md`), which is why `train/` exists: a LoRA
+fine-tune of this same folder is the intended model. `train/README.md` documents
+the corpus (`yarn router-dataset`), the GPU image (`./train/train.sh`) and how to
+declare the resulting GGUF here.
 
 `smolvlm-500m` is the fast tier of the live camera pipeline (`nodejs-apis/src/cameras`):
 a tiny multimodal model that, unlike the heavy Qwen3-VL, is **GPU-offloaded**
@@ -65,7 +84,7 @@ are for). Measured on CPU: first call ~80 s (includes the 3.1 GB load), warm cal
 | Variable | Default | Meaning |
 | -------- | ------- | ------- |
 | `MODELS` | 4B + 1.7B + VL-4B | `id=repo/file.gguf` list to serve; `+repo/mmproj.gguf` for a multimodal model |
-| `MODELS_MAX` | `2` | loaded models at once (LRU above that; `1` on a small GPU) |
+| `MODELS_MAX` | `4` | loaded models at once (LRU above that; `1` on a small GPU) |
 | `LLAMA_SLEEP_IDLE_SECONDS` | unset | idle sleep before unloading a model |
 | `MODELS_PRESET` | `/app/presets/charlie.ini` | **the only place per-model tuning is defined**; `""` disables it, a path replaces the file |
 | `LLAMA_ARG_N_GPU_LAYERS` | unset (CPU) / `99` (GPU) | layers offloaded per model (per model in the preset) |

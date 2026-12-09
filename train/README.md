@@ -1,0 +1,136 @@
+# Router training (FunctionGemma-270M)
+
+**A build tool, not a service.** Nothing here runs in Docker, nothing is imported
+by `nodejs-apis`: it turns the corpus into a GGUF you drop into `llm/models/`,
+exactly like `vision-feed/train_gestures.py` does for the gesture model.
+
+```
+train/
+├── dataset/              # generated, gitignored (`yarn router-dataset`)
+│   ├── train.jsonl       # prompt → target
+│   ├── tools.json        # the exact tool declarations the model must see
+│   ├── eval.jsonl        # the held-out matrix (63 cases)
+│   └── manifest.json     # counts per action, seed, tools hash
+├── Dockerfile            # GPU training image (~5 GB CUDA base)
+├── docker-compose.yml    # `train` (GPU) + `check` (no GPU) services
+├── train.sh              # one command: corpus, then train (Linux/macOS/Git Bash)
+├── train.ps1             # the same for a Windows PowerShell host
+├── train_router.py       # LoRA + merge + the quantize commands
+└── README.md
+```
+
+## 1. Generate the corpus
+
+```bash
+cd nodejs-apis
+yarn router-dataset
+```
+
+The corpus is **generated from the TypeScript sources**, never hand-edited:
+
+| Source | What it gives |
+| ------ | ------------- |
+| `ai/nlu/intents.yml` | the utterance vocabulary the rule NLU accumulated (triggers, device synonyms, nuance words, plurals) |
+| `ai/router/schema.ts` | the 17 actions, their enums, and the dialect the target is written in |
+| `ai/router/matrix.ts` | the **held-out** evaluation set (written to `eval.jsonl`, never trained on) |
+
+`ai/router/dataset.ts` composes the sentences, adds one realistic ASR defect to a
+quarter of them (accents dropped, apostrophes lost — **never a digit**, because
+the guards require a timer's number to be in the sentence), and renders the
+target with `renderTarget()`, the mirror of `parse.ts`.
+
+Two invariants make the corpus trustworthy, and both are checked on every
+`yarn test` run — no GPU needed:
+
+1. **every target round-trips** through `parseFunctionCalls` (the corpus cannot
+   contain a call the parser cannot read);
+2. **every row is accepted by `guards.ts` with the trained arguments intact**
+   (`dataset.test.ts`) — a row the guards would refuse teaches the model to
+   answer nothing.
+
+## 2. Train
+
+### In Docker (one command, needs a GPU)
+
+```bash
+./train/train.sh                # Linux / macOS / Git Bash
+.\train\train.ps1               # Windows (PowerShell)
+```
+
+Both take the same arguments:
+
+```bash
+./train/train.sh --check        # validate the prompt — no GPU, no torch install
+./train/train.sh --epochs 4     # anything after is passed to the script
+```
+
+`train/docker-compose.yml` is **separate from the deployment composes** on
+purpose: a normal deployment never needs a ~5 GB CUDA image.
+
+* `train` reserves all NVIDIA GPUs; `check` reserves none, so the smoke test runs
+  on any machine (that is the step that catches a broken corpus before a run is
+  paid for).
+* The corpus is generated on the **host** (the Node toolchain and the schema live
+  there) and mounted **read-only** — a run cannot edit the data it is judged on.
+* `train/out/` receives the adapter and the merged model; the Hugging Face cache
+  lives in a named volume, so the 540 MB checkpoint downloads exactly once.
+* Without a shell at all: `yarn router-dataset` in `nodejs-apis`, then
+  `docker compose -f train/docker-compose.yml run --rm train`.
+
+### Without Docker
+
+```bash
+python -m venv .venv && . .venv/bin/activate     # Linux/macOS
+pip install torch "transformers>=4.57" "peft>=0.13" "trl>=0.12" "datasets>=3" accelerate
+python train_router.py --check                    # no GPU: prints a rendered example
+python train_router.py                            # LoRA, ~15 min on a small GPU
+```
+
+`--check` is the smoke test: it verifies the corpus, the tool declarations and the
+rendered prompt **without training**, so a broken dataset is caught before a run is
+paid for.
+
+The script trains on the assistant tokens only, masks everything before
+`<start_function_call>`, and (unlike the stock model) teaches the turn to **close
+with `<end_of_turn>`** — which is what makes several calls per turn possible
+again (`router.ts#STOP_AFTER_CALL`).
+
+## 3. Export and deploy
+
+```bash
+# merge the adapter, then convert to GGUF (llama.cpp checkout required)
+python llama.cpp/convert_hf_to_gguf.py merged/ --outtype q8_0 --outfile functiongemma-270m-it-router-Q8_0.gguf
+```
+
+Drop the result in `llm/models/functiongemma-270m-it-router/` and declare it:
+
+* `MODELS` (in `llm/Dockerfile` **and** the compose defaults) gets
+  `functiongemma-270m-it-router=<hf-repo>/<file.gguf>`, or the folder is simply
+  present (`llm/entrypoint.sh` skips a file it already has);
+* `llm/presets/charlie.ini` gets a `[functiongemma-270m-it-router]` section — the
+  entrypoint **validates** section names against `MODELS`, and a section for a
+  model that is not declared makes it drop the whole preset file;
+* `LLM_ROUTER_MODEL` (or the `router.model` setting) names the new folder.
+
+## 4. Prove it
+
+```bash
+yarn router-probe --min 0.9
+```
+
+The probe is the gate: it runs the **production** decision path (same window,
+same prompt, same parser, same guards) minus dispatch, and reports full match,
+action-only match, warm latency and the KV-cache ratio.
+
+Measured on the **stock** model (`router_plan.md`): 4.9 % full match, 6.6 %
+action-only, 455 ms warm — the reason this corpus exists.
+
+## Notes
+
+* The dataset is deterministic: the same sources regenerate the same bytes, so a
+  diff in `train.jsonl` means a real change in the vocabulary, the schema or the
+  matrix.
+* No log harvesting: this deployment is local, so every utterance comes from
+  `intents.yml` + the action table + the matrix, plus synthetic rooms/devices.
+* `google/functiongemma-270m-it` is gated on Hugging Face; `unsloth/functiongemma-270m-it`
+  is the ungated mirror the script uses by default.

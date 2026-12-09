@@ -1,0 +1,7 @@
+# The corpus is generated on the host and mounted at run time: baking a few
+# thousand rows (and a stale copy of them) into the image is exactly the kind of
+# drift the toolsHash in manifest.json exists to catch.
+dataset
+out
+__pycache__
+*.pyc

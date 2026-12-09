@@ -20,6 +20,28 @@ const schema: SettingSchema = {
             title: 'Enable agentic fallback flow',
             tags: ['Flow', 'AI'],
         },
+        'router.enabled': {
+            type: 'boolean',
+            title: 'Enable the tool-calling router (FunctionGemma-270M)',
+            description:
+                'One fine-tuned 270M model answers every utterance with tool calls, replacing the rule-based intents. Off = the rules only.',
+            tags: ['Flow', 'AI'],
+        },
+        'router.mode': {
+            type: 'string',
+            enum: ['shadow', 'active'],
+            title: 'Router mode: shadow (log the decision, act on nothing) or active',
+            description:
+                'Shadow runs the router next to the rules and only records what it would have done, which is how a change of model or schema is evaluated before it drives the house.',
+            tags: ['Flow', 'AI'],
+        },
+        'router.model': {
+            type: 'string',
+            title: 'Router model id served by the LLM router',
+            description:
+                'Folder name under llm/models (llm/README.md). Leave empty to use the LLM_ROUTER_MODEL default (functiongemma-270m).',
+            tags: ['AI', 'restart'],
+        },
         'auth.enabled': {
             type: 'boolean',
             title: 'Login and API token protection (managed in Security below)',

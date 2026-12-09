@@ -93,10 +93,13 @@ services:
             # On a GPU with little VRAM, set LLM_MODELS_MAX=1 (the router then
             # evicts the model that is not in use) and/or
             # LLM_SLEEP_IDLE_SECONDS=900 to unload the idle one.
-            - MODELS=${LLM_MODELS:-qwen3-4b=unsloth/Qwen3-4B-Instruct-2507-GGUF/Qwen3-4B-Instruct-2507-UD-Q4_K_XL.gguf,qwen3-1.7b=unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-UD-Q4_K_XL.gguf,qwen3vl-4b=Qwen/Qwen3-VL-4B-Instruct-GGUF/Qwen3VL-4B-Instruct-Q4_K_M.gguf+Qwen/Qwen3-VL-4B-Instruct-GGUF/mmproj-Qwen3VL-4B-Instruct-F16.gguf,smolvlm-500m=ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/SmolVLM2-500M-Video-Instruct-Q8_0.gguf+ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf}
-            # Models loaded at the same time (LRU eviction above that). 3 keeps
-            # chat + small + the tiny fast-VLM warm; set 2 on a VRAM-tight GPU.
-            - MODELS_MAX=${LLM_MODELS_MAX:-3}
+            - MODELS=${LLM_MODELS:-qwen3-4b=unsloth/Qwen3-4B-Instruct-2507-GGUF/Qwen3-4B-Instruct-2507-UD-Q4_K_XL.gguf,qwen3-1.7b=unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-UD-Q4_K_XL.gguf,qwen3vl-4b=Qwen/Qwen3-VL-4B-Instruct-GGUF/Qwen3VL-4B-Instruct-Q4_K_M.gguf+Qwen/Qwen3-VL-4B-Instruct-GGUF/mmproj-Qwen3VL-4B-Instruct-F16.gguf,smolvlm-500m=ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/SmolVLM2-500M-Video-Instruct-Q8_0.gguf+ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf,functiongemma-270m=unsloth/functiongemma-270m-it-GGUF/functiongemma-270m-it-Q4_K_M.gguf}
+            # Models loaded at the same time (LRU eviction above that). 4 keeps
+            # chat + small + the action router (270M — it answers every spoken
+            # turn, so it must never be the model that loses its slot) + the tiny
+            # fast-VLM warm; set 3 on a VRAM-tight GPU (the router is the most
+            # recently used, so the vision tier is what gets evicted).
+            - MODELS_MAX=${LLM_MODELS_MAX:-4}
             # Per-model tuning (ctx/batch/threads, vision kept on CPU) lives in
             # presets/charlie.ini.
             # - MODELS_PRESET=  # empty disables the per-model tuning

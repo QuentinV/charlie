@@ -6,6 +6,7 @@ import { providersApis } from './devices';
 import { bootstrapAccountFromEnv } from './auth/store';
 import { ensureServiceToken } from './auth/serviceToken';
 import { warmUp } from './ai/llm';
+import { warmRouter } from './ai/router';
 import { resumePending } from './skills/shopping/restructure';
 
 export async function initAll() {
@@ -64,6 +65,10 @@ export async function initAll() {
         console.error('[shopping] resume failed:', e?.message ?? e)
     );
     void warmUp();
+    // The action router prefills its own static prompt (instructions + tool
+    // declarations) at boot: on a 2-core CPU a cold prefill is several seconds,
+    // which no voice turn can afford (`ai/router/router.ts`).
+    void warmRouter();
 
     // Providers own their startup hooks (event listeners, row seeding, MQTT
     // wiring…). Run them fire-and-forget so a provider being down never

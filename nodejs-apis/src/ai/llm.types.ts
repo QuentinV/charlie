@@ -44,6 +44,15 @@ export interface LlmChatCompletionsRequest {
     temperature?: number;
     /** Upper bound on the answer, so a confused small model cannot ramble. */
     max_tokens?: number;
+    /**
+     * Sequences that end the answer (llama.cpp extension of the OpenAI shape).
+     *
+     * FunctionGemma never closes its turn after a function call — it waits for a
+     * `<start_function_response>` that a router does not send — so without a stop
+     * sequence it repeats the same call until `max_tokens`
+     * (`ai/router/router.ts#STOP_AFTER_CALL`).
+     */
+    stop?: string[];
 }
 
 export interface LlmChatCompletionsChoicesTool {
