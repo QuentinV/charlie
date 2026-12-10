@@ -156,6 +156,38 @@ action-only match, warm latency and the KV-cache ratio.
 Measured on the **stock** model (`router_plan.md`): 4.9 % full match, 6.6 %
 action-only, 455 ms warm — the reason this corpus exists.
 
+## Out of memory
+
+The traceback will point at `modeling_gemma3.py` → `lm_head`, not at the model.
+That is expected: **logits are `batch × sequence × vocabulary`**, and this
+vocabulary is 262 144 words:
+
+| | logits |
+|---|---|
+| batch 8 × 1879 tokens × 262 144 × 2 B | **≈ 7.3 GiB** (the OOM you would see) |
+| batch 8 × 28 kept positions (the answer) × 262 144 × 2 B | **≈ 112 MiB** |
+
+The script already asks for `logits_to_keep` — the answer's positions only
+(`AnswerLogitsTrainer`) — which is also why it is much faster than a naive run:
+the `lm_head` matmul shrinks by the same factor. Because the model shifts logits
+and labels *internally*, the labels are sliced to the same window too, and the
+script **proves that alignment before training**: it runs one example through the
+full and the sliced path and refuses to start if the two losses differ (an
+off-by-one there would train on shifted targets, with a perfectly healthy-looking
+loss curve).
+
+If it still runs out, the levers in order are:
+
+1. `--batch 4` (then `--batch 2`, `--batch 1`);
+2. `--grad-accum 8` alongside a smaller `--batch`, to keep the same effective
+   batch: memory scales with `--batch`, the gradient with the product;
+3. `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (already set in the image);
+4. `--no-logits-slice --batch 2` if the alignment check ever fails.
+
+Gradient checkpointing is deliberately *not* enabled: for a 270M model the
+activations are not the problem (the logits were), and it would add a peft
+interaction (`enable_input_require_grads`) for no gain here.
+
 ## Notes
 
 * The dataset is deterministic: the same sources regenerate the same bytes, so a

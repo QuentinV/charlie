@@ -24,12 +24,16 @@ ARG TORCH_VERSION=>=2.7,<2.8
 
 FROM ${CUDA_IMAGE}
 
+# PYTORCH_CUDA_ALLOC_CONF: a 7.5 GiB card fragments quickly while the LoRA
+# matrices grow. This is the allocator setting PyTorch's own OOM message
+# recommends, and it costs nothing.
 # HF_HOME holds the checkpoint and the tokenizer: docker-compose mounts it as a
 # volume, so a rebuilt image never downloads the 540 MB model again.
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     TOKENIZERS_PARALLELISM=false \
+    PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
     HF_HOME=/cache/huggingface
 
 RUN apt-get update \

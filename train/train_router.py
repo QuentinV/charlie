@@ -206,6 +206,17 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=DEFAULT_LR)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument(
+        "--grad-accum",
+        type=int,
+        default=1,
+        help="raise this rather than --batch to get a bigger effective batch",
+    )
+    parser.add_argument(
+        "--no-logits-slice",
+        action="store_true",
+        help="disable the answer-only logits (then use a much smaller --batch)",
+    )
+    parser.add_argument(
         "--max-length",
         type=int,
         default=2048,
@@ -234,6 +245,43 @@ def train(
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from transformers.utils import is_torch_available
     from trl import SFTConfig, SFTTrainer
+
+    class AnswerLogitsTrainer(SFTTrainer):
+        """`SFTTrainer` that asks the model for the answer's logits only.
+
+        Gemma3's `lm_head` projects over the **whole** sequence: at batch 8 × 1879
+        tokens against a 262 144-word vocabulary that is ~7 GiB of logits, which
+        is what OOMs an 8 GB card before the first step completes (measured:
+        `Tried to allocate 7.14 GiB`). `logits_to_keep` slices to the last N
+        positions — and since the corpus puts the answer last behind `-100`
+        labels, those are exactly the graded tokens. The lm_head matmul shrinks by
+        the same factor (~67× here), so this is a speed-up too, not just a memory
+        fix.
+
+        **The labels are sliced to the same window**, and that is not optional:
+        the model shifts logits and labels *internally* (`logits[..., :-1]` against
+        `labels[..., 1:]`), so a full-length label tensor against a sliced logit
+        tensor would compare position *i* with position *i+1* of a different
+        origin — a model that trains with a falling loss on shifted targets.
+        `verify_logits_slicing()` below proves the alignment on a real example
+        before the run starts. `transformers >= 4.57` always has the argument for
+        Gemma3 and the image pins `< 5`, so no fallback path is kept here.
+        """
+
+        def __init__(self, *init_args, logits_to_keep: int = 0, **init_kwargs):
+            super().__init__(*init_args, **init_kwargs)
+            self.logits_to_keep = logits_to_keep
+
+        def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
+            keep = self.logits_to_keep
+            if keep > 0:
+                labels = inputs.get("labels")
+                if labels is not None and labels.shape[-1] > keep:
+                    inputs = {**inputs, "labels": labels[..., -keep:]}
+                inputs = {**inputs, "logits_to_keep": keep}
+            return super().compute_loss(
+                model, inputs, return_outputs=return_outputs, **kwargs
+            )
 
     # The stack must agree before anything expensive happens. A `transformers`
     # that refuses the installed torch runs in "tokenizers only" mode and fails
@@ -269,6 +317,24 @@ def train(
             "raise it or the answer gets truncated"
         )
 
+    # How many positions the model must produce logits for: the graded tokens are
+    # the last N, behind the -100 mask, so keeping N + a small margin is lossless.
+    # One extra position is the strict minimum (the causal shift eats it).
+    keep = (
+        0
+        if args.no_logits_slice
+        else max(
+            sum(1 for label in example["labels"] if label != -100)
+            for example in dataset
+        )
+        + 4
+    )
+    full_logits = args.batch * longest * len(tokenizer) * 2 / 1024**3
+    print(
+        f"memory     : batch {args.batch} × {longest} tokens, logits_to_keep "
+        f"{keep or 'off'} (the whole sequence would be ~{full_logits:.1f} GiB of logits)"
+    )
+
     model = AutoModelForCausalLM.from_pretrained(
         args.model, torch_dtype=torch.bfloat16, device_map="auto"
     )
@@ -294,14 +360,58 @@ def train(
     )
     model.print_trainable_parameters()
 
-    trainer = SFTTrainer(
+    def verify_logits_slicing() -> None:
+        """Prove the sliced path gives the same loss as the full sequence.
+
+        Two forward passes on one example (~2 s). The slicing is what makes an
+        8 GB card enough (7 GiB of logits → ~110 MiB) and the lm_head 67× cheaper,
+        but it only stays lossless if the labels are sliced to the same window —
+        the model shifts logits and labels internally, so a full-length label
+        tensor against sliced logits silently compares the wrong pairs, and the
+        run would look healthy while learning shifted targets. This is that
+        arithmetic checked against reality instead of trusted.
+        """
+        example = dataset[0]
+        device = model.device
+        input_ids = torch.tensor([example["input_ids"]], device=device)
+        attention_mask = torch.tensor([example["attention_mask"]], device=device)
+        labels = torch.tensor([example["labels"]], device=device)
+
+        with torch.no_grad():
+            full = model(
+                input_ids=input_ids, attention_mask=attention_mask, labels=labels
+            ).loss
+            sliced = model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                labels=labels[..., -keep:] if labels.shape[-1] > keep else labels,
+                logits_to_keep=keep,
+            ).loss
+
+        full_value, sliced_value = float(full), float(sliced)
+        print(
+            f"alignment  : loss over the whole sequence {full_value:.4f} vs the "
+            f"answer's logits only {sliced_value:.4f}"
+        )
+        if abs(full_value - sliced_value) > 0.05:
+            sys.exit(
+                "the sliced logits do not reproduce the full-sequence loss: the "
+                "label window does not line up, so training would learn shifted "
+                "targets. Re-run with `--no-logits-slice --batch 2`."
+            )
+
+    if keep > 0:
+        verify_logits_slicing()
+
+    trainer = AnswerLogitsTrainer(
         model=model,
         train_dataset=dataset,
+        logits_to_keep=keep,
         args=SFTConfig(
             output_dir=str(HERE / "out"),
             num_train_epochs=args.epochs,
             per_device_train_batch_size=args.batch,
-            gradient_accumulation_steps=1,
+            gradient_accumulation_steps=args.grad_accum,
             learning_rate=args.lr,
             lr_scheduler_type="cosine",
             warmup_ratio=0.03,
