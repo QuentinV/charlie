@@ -70,7 +70,15 @@ purpose: a normal deployment never needs a ~5 GB CUDA image.
 
 * `train` reserves all NVIDIA GPUs; `check` reserves none, so the smoke test runs
   on any machine (that is the step that catches a broken corpus before a run is
-  paid for).
+  paid for). Note that a GPU-less service cannot *see* the card: to validate the
+  GPU too, ask the training service for the check —
+  `docker compose -f train/docker-compose.yml run --rm --build train --check`.
+* **A kernel mismatch is reported in ~30 s, not hours in.** An RTX 50xx is compute
+  capability `sm_120`, and a wheel built for `sm_90` fails every CUDA op with
+  *"no kernel image is available for execution on the device"* — an error that
+  surfaces from deep inside peft, where it reads like anything but a wheel
+  problem. The script prints the device, its capability and the kernels the build
+  carries, and refuses to start when the two don't meet (as does the image build).
 * **The image asserts its own version pair at build time** (`torch >= 2.6` with
   `transformers` 4.57): a mismatched stack makes `transformers` ignore torch and
   fail much later with `NameError: name 'nn' is not defined`, which reads like a

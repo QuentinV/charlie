@@ -8,16 +8,19 @@
 #   docker compose -f train/docker-compose.yml run --rm check     # no GPU needed
 #   docker compose -f train/docker-compose.yml run --rm train
 #
-# WHY CUDA 12.4 (and no cuDNN): `transformers` (4.57 line, the one the
-# FunctionGemma checkpoint was exported with) requires **torch >= 2.6**, and the
-# cu121 wheel index stops at 2.5.1 — that combination silently disables torch
-# inside transformers and the training run dies with
-# `NameError: name 'nn' is not defined`. The plain `-runtime` base is enough:
-# torch's cu124 wheels pull `nvidia-cudnn-cu12` from PyPI, so a `-cudnn-` base
-# would only add weight and a second cuDNN to disagree with. Both ARGs move
-# together, and the build asserts the pair is consistent (see the last RUN).
-ARG CUDA_IMAGE=nvidia/cuda:12.4.1-runtime-ubuntu22.04
-ARG TORCH_INDEX=https://download.pytorch.org/whl/cu124
+# WHY CUDA 12.8: `transformers` (4.57 line, the one the FunctionGemma checkpoint
+# was exported with) requires **torch >= 2.6**, and — more importantly — a modern
+# GPU is a Blackwell card (RTX 50xx = compute capability **sm_120**). The cu121
+# and cu126 wheel indexes stop at sm_90, so every CUDA op fails with "no kernel
+# image is available for execution on the device" (seen from peft, far from the
+# real cause). Blackwell kernels exist from the `cu128` builds. The base is the
+# plain `-runtime` image: torch's wheels pull `nvidia-cudnn-cu12` from PyPI, so a
+# `-cudnn-` base would only add weight and a second cuDNN to disagree with.
+ARG CUDA_IMAGE=nvidia/cuda:12.8.1-runtime-ubuntu22.04
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
+# Version range of the CUDA-specific torch build. Pinned to one minor because the
+# *plain* PyPI wheel (a different CUDA build) must never win the resolve.
+ARG TORCH_VERSION=>=2.7,<2.8
 
 FROM ${CUDA_IMAGE}
 
@@ -37,20 +40,24 @@ RUN apt-get update \
         git \
     && rm -rf /var/lib/apt/lists/*
 
-# One resolve for the whole stack: torch comes from the CUDA wheel index, the
-# rest from PyPI (`--extra-index-url`), so pip sees both and cannot install a
-# torch its dependants reject. Upper bounds exist because a *new major* of
-# transformers is what broke the first build of this image.
-#
-# `unsloth` is deliberately absent: the script only needs transformers + peft +
-# trl, and unsloth pins its own torch (the README names it as an accelerator
-# instead).
+# torch ALONE, from the CUDA wheel index and nowhere else: with PyPI in the
+# resolve, pip happily installs the plain wheel (a different CUDA build) for the
+# same version number — which is how a cu126 build ended up on a Blackwell card.
 ARG TORCH_INDEX
+ARG TORCH_VERSION
 RUN python3 -m pip install --no-cache-dir --upgrade pip \
     && python3 -m pip install --no-cache-dir \
         --index-url "${TORCH_INDEX}" \
-        --extra-index-url https://pypi.org/simple \
-        "torch>=2.6,<2.8" \
+        "torch${TORCH_VERSION}"
+
+# The rest from PyPI. torch is already installed and satisfies their floors, so
+# nothing here can silently replace the CUDA-specific build.
+#
+# Upper bounds exist because a *new major* of transformers is what broke the
+# first build of this image. `unsloth` is deliberately absent: the script only
+# needs transformers + peft + trl, and unsloth pins its own torch (the README
+# names it as an accelerator instead).
+RUN python3 -m pip install --no-cache-dir \
         "transformers>=4.57,<5" \
         "peft>=0.13,<1" \
         "trl>=0.12,<1" \
@@ -60,11 +67,12 @@ RUN python3 -m pip install --no-cache-dir --upgrade pip \
         protobuf \
         safetensors
 
-# Fail the BUILD, not the run, if the stack is inconsistent. A torch that
-# transformers refuses to use turns every later error into something that looks
-# like a model bug (`nn` is not defined) — this is the check that would have
-# caught it.
-RUN python3 -c "import torch, transformers; from transformers.utils import is_torch_available; print('torch', torch.__version__, '| cuda', torch.version.cuda, '| transformers', transformers.__version__); assert is_torch_available(), 'transformers cannot see torch: the torch/transformers pins disagree'"
+# Fail the BUILD, not the run, if the stack is inconsistent — and print the
+# kernels the build actually carries, so `sm_120` (or its absence) is visible in
+# the build log instead of at the first CUDA op. A torch `transformers` refuses
+# turns every later error into something that looks like a model bug
+# (`NameError: name 'nn' is not defined`).
+RUN python3 -c "import torch, transformers; from transformers.utils import is_torch_available; print('torch', torch.__version__, '| cuda', torch.version.cuda, '| transformers', transformers.__version__); print('kernels', ', '.join(torch.cuda.get_arch_list()) or '(none)'); assert is_torch_available(), 'transformers cannot see torch: the torch/transformers pins disagree'"
 
 WORKDIR /work
 COPY train_router.py /work/train_router.py

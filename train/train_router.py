@@ -54,6 +54,39 @@ def load_tools() -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def device_report() -> None:
+    """One line about the GPU, and a hard stop if torch has no kernels for it.
+
+    Runs before anything expensive: a Blackwell card (RTX 50xx, compute capability
+    **sm_120**) on a wheel built for sm_90 fails every CUDA op with "no kernel
+    image is available for execution on the device" — and the error surfaces from
+    deep inside the library that first touches the device (peft, during the
+    adapter cast), which reads like anything but a wheel problem. Measured: a
+    500-line traceback, hours into a build cycle.
+    """
+    import torch
+
+    if not torch.cuda.is_available():
+        print("device     : no CUDA device visible — this run would take hours on a CPU")
+        return
+
+    name = torch.cuda.get_device_name(0)
+    major, minor = torch.cuda.get_device_capability(0)
+    wanted = f"sm_{major}{minor}"
+    kernels = torch.cuda.get_arch_list()
+    print(f"device     : {name} (compute {wanted}) | kernels {' '.join(kernels) or '(none)'}")
+
+    if kernels and wanted not in kernels:
+        sys.exit(
+            f"\n{wanted} is not in this torch build's kernels ({', '.join(kernels)}).\n"
+            "Every CUDA operation would fail with 'no kernel image is available'.\n"
+            "Rebuild the image against a newer CUDA wheel index:\n"
+            "  docker compose -f train/docker-compose.yml build \\\n"
+            "    --build-arg CUDA_IMAGE=nvidia/cuda:<newer>-runtime-ubuntu22.04 \\\n"
+            "    --build-arg TORCH_INDEX=https://download.pytorch.org/whl/<newer>"
+        )
+
+
 def load_system() -> str:
     """The static instruction block, exactly as `router.ts` sends it."""
     path = DATASET / "system.txt"
@@ -98,6 +131,9 @@ def check(data: list[dict], tools: list[dict], system: str, model: str) -> None:
     from statistics import median
 
     from transformers import AutoTokenizer
+
+    # First, so a GPU/wheel mismatch is reported here instead of hours into a run.
+    device_report()
 
     tokenizer = AutoTokenizer.from_pretrained(model)
 
@@ -209,8 +245,7 @@ def train(
             "transformers cannot use the installed torch — the versions disagree "
             "(see train/Dockerfile: torch >= 2.6 with transformers 4.57+)"
         )
-    if not torch.cuda.is_available():
-        print("WARNING: no CUDA device: this run will take hours on a CPU")
+    device_report()
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
 
