@@ -49,4 +49,7 @@ fi
 mkdir -p "$ROOT/train/out"
 
 echo "[train] running the '$service' service"
-compose run --rm "$service" "$@"
+# `--build`: a cached rebuild is a few seconds, and it guarantees the image
+# matches this Dockerfile (a stale image is how the torch/transformers pin went
+# unnoticed the first time).
+compose run --rm --build "$service" "$@"

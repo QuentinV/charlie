@@ -41,5 +41,8 @@ finally {
 New-Item -ItemType Directory -Force -Path (Join-Path $here 'out') | Out-Null
 
 Write-Host "[train] running the '$service' service"
-docker compose -f $composeFile run --rm $service @rest
+# --build: a cached rebuild takes seconds, and it guarantees the image matches
+# this Dockerfile (a stale image is how the torch/transformers pin mismatch went
+# unnoticed the first time).
+docker compose -f $composeFile run --rm --build $service @rest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

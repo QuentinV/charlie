@@ -25,6 +25,7 @@ Why this shape rather than a generic SFT script:
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -109,7 +110,21 @@ def train(args: argparse.Namespace, data: list[dict], tools: list[dict]) -> None
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers.utils import is_torch_available
     from trl import SFTConfig, SFTTrainer
+
+    # The stack must agree before anything expensive happens. A `transformers`
+    # that refuses the installed torch runs in "tokenizers only" mode and fails
+    # later with something that looks like a model bug (`NameError: nn`), which
+    # is exactly how the first build of this image behaved.
+    print(f"torch {torch.__version__} | cuda {torch.version.cuda} | transformers-visible {is_torch_available()}")
+    if not is_torch_available():
+        sys.exit(
+            "transformers cannot use the installed torch — the versions disagree "
+            "(see train/Dockerfile: torch >= 2.6 with transformers 4.57+)"
+        )
+    if not torch.cuda.is_available():
+        print("WARNING: no CUDA device: this run will take hours on a CPU")
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
 
@@ -160,7 +175,6 @@ def train(args: argparse.Namespace, data: list[dict], tools: list[dict]) -> None
 
     trainer = SFTTrainer(
         model=model,
-        tokenizer=tokenizer,
         train_dataset=dataset,
         args=SFTConfig(
             output_dir=str(HERE / "out"),
@@ -174,6 +188,13 @@ def train(args: argparse.Namespace, data: list[dict], tools: list[dict]) -> None
             save_strategy="no",
             max_length=args.max_length,
             packing=False,
+        ),
+        # trl renamed this argument (`tokenizer` → `processing_class`); accept
+        # whichever the pinned version declares instead of pinning trl exactly.
+        **(
+            {"processing_class": tokenizer}
+            if "processing_class" in inspect.signature(SFTTrainer.__init__).parameters
+            else {"tokenizer": tokenizer}
         ),
     )
     trainer.train()

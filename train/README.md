@@ -70,18 +70,27 @@ purpose: a normal deployment never needs a ~5 GB CUDA image.
 * `train` reserves all NVIDIA GPUs; `check` reserves none, so the smoke test runs
   on any machine (that is the step that catches a broken corpus before a run is
   paid for).
+* **The image asserts its own version pair at build time** (`torch >= 2.6` with
+  `transformers` 4.57): a mismatched stack makes `transformers` ignore torch and
+  fail much later with `NameError: name 'nn' is not defined`, which reads like a
+  model bug. Both scripts pass `--build`, so the image can never lag behind the
+  Dockerfile — from the raw compose instead:
+  `docker compose -f train/docker-compose.yml run --rm --build train`.
 * The corpus is generated on the **host** (the Node toolchain and the schema live
   there) and mounted **read-only** — a run cannot edit the data it is judged on.
 * `train/out/` receives the adapter and the merged model; the Hugging Face cache
   lives in a named volume, so the 540 MB checkpoint downloads exactly once.
 * Without a shell at all: `yarn router-dataset` in `nodejs-apis`, then
-  `docker compose -f train/docker-compose.yml run --rm train`.
+  `docker compose -f train/docker-compose.yml run --rm --build train`.
 
 ### Without Docker
 
 ```bash
 python -m venv .venv && . .venv/bin/activate     # Linux/macOS
-pip install torch "transformers>=4.57" "peft>=0.13" "trl>=0.12" "datasets>=3" accelerate
+# torch >= 2.6 and transformers < 5 as a PAIR: the cu121 wheels stop at torch
+# 2.5.1, and a transformers that refuses the installed torch runs in
+# "tokenizers only" mode and dies later with `NameError: name 'nn' is not defined`.
+pip install torch "transformers>=4.57,<5" "peft>=0.13,<1" "trl>=0.12,<1" "datasets>=3,<4" accelerate
 python train_router.py --check                    # no GPU: prints a rendered example
 python train_router.py                            # LoRA, ~15 min on a small GPU
 ```
