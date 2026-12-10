@@ -9,6 +9,7 @@ train/
 ├── dataset/              # generated, gitignored (`yarn router-dataset`)
 │   ├── train.jsonl       # prompt → target
 │   ├── tools.json        # the exact tool declarations the model must see
+│   ├── system.txt        # the static instruction block (inference sends it too)
 │   ├── eval.jsonl        # the held-out matrix (63 cases)
 │   └── manifest.json     # counts per action, seed, tools hash
 ├── Dockerfile            # GPU training image (~5 GB CUDA base)
@@ -97,7 +98,20 @@ python train_router.py                            # LoRA, ~15 min on a small GPU
 
 `--check` is the smoke test: it verifies the corpus, the tool declarations and the
 rendered prompt **without training**, so a broken dataset is caught before a run is
-paid for.
+paid for. It asserts that
+
+* the chat template really rendered **all 17 declarations** into the prompt (if it
+  didn't, the training text would differ from the runtime one);
+* the target is a complete turn (`<start_function_call>…<end_of_turn>`);
+* and it prints the **sequence length the corpus needs**: median ~1.8k tokens,
+  longest ~1.8k, almost all of it the tool declarations — hence the
+  `--max-length 2048` default (a longer example fails the run instead of being
+  truncated silently).
+
+If it *warns* that the system block is missing, this template ignores the
+`system` role — so the instructions aren't reaching the model in production
+either. Training stays faithful (inference sends the same message), and the
+warning names the fix: prepend them in `window.ts#renderUserTurn` instead.
 
 The script trains on the assistant tokens only, masks everything before
 `<start_function_call>`, and (unlike the stock model) teaches the turn to **close

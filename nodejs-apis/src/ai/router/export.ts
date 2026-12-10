@@ -8,6 +8,11 @@
  *   * `train.jsonl`  — the corpus (`prompt` → `target`), deterministic;
  *   * `tools.json`   — the exact tool declarations the model must see, so the
  *                      trainer renders the same prompt the runtime sends;
+ *   * `system.txt`   — the static instruction block. **Inference always sends it**
+ *                      (`router.ts` puts `routerPrefix()` in a `system` message),
+ *                      so training that omits it would teach the model to answer
+ *                      without six lines of French rules it then meets for the
+ *                      first time in production;
  *   * `eval.jsonl`   — the held-out matrix (readable by any tooling, and the
  *                      probe remains the authority on accuracy);
  *   * `manifest.json`— counts per action, the seed, and a hash of the schema.
@@ -26,7 +31,7 @@ import {
 } from './dataset';
 import { ROUTING_MATRIX } from './matrix';
 import { ROUTER_ACTION_NAMES, routerTools } from './schema';
-import { renderUserTurn } from './window';
+import { renderUserTurn, routerPrefix } from './window';
 
 /** `train/dataset/` at the repository root (this script runs in nodejs-apis). */
 const OUT = path.join(process.cwd(), '..', 'train', 'dataset');
@@ -69,6 +74,9 @@ function main(): void {
         path.join(OUT, 'tools.json'),
         `${JSON.stringify(tools, null, 2)}\n`
     );
+    // Verbatim: the trainer sends this exact string as the `system` message, the
+    // same one `router.ts` sends, so no trailing newline is added here.
+    fs.writeFileSync(path.join(OUT, 'system.txt'), routerPrefix());
     fs.writeFileSync(
         path.join(OUT, 'eval.jsonl'),
         `${evalRows.map((row) => JSON.stringify(row)).join('\n')}\n`

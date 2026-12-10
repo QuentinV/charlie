@@ -54,31 +54,109 @@ def load_tools() -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def render(tokenizer, row: dict, tools: list[dict]) -> tuple[str, str]:
+def load_system() -> str:
+    """The static instruction block, exactly as `router.ts` sends it."""
+    path = DATASET / "system.txt"
+    if not path.exists():
+        sys.exit(
+            f"{path} is missing — run `yarn router-dataset` in nodejs-apis again: a "
+            "dataset written before the system block was exported would train the "
+            "model without the instructions it always receives in production"
+        )
+    return path.read_text(encoding="utf-8")
+
+
+def render(
+    tokenizer, row: dict, tools: list[dict], system: str
+) -> tuple[str, str]:
     """The exact text the model sees, split into (prompt, answer).
 
-    The prompt is rendered by the **model's own chat template** with the tool
-    declarations, which is precisely what llama-server does with `--jinja`: the
-    training text and the runtime prompt cannot drift.
+    Two messages, in the order `router.ts` sends them: the static instructions,
+    then the window + utterance. The prompt is rendered by the **model's own chat
+    template** with the tool declarations, which is precisely what llama-server
+    does with `--jinja`: the training text and the runtime prompt cannot drift.
     """
-    messages = [{"role": "user", "content": row["prompt"]}]
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": row["prompt"]},
+    ]
     prompt = tokenizer.apply_chat_template(
         messages, tools=tools, tokenize=False, add_generation_prompt=True
     )
     return prompt, row["target"]
 
 
-def check(data: list[dict], tools: list[dict]) -> None:
-    """Verify the corpus without loading a model (any machine, no GPU)."""
+def check(data: list[dict], tools: list[dict], system: str, model: str) -> None:
+    """The fidelity gate: verify the corpus and what the template really renders.
+
+    No GPU and no model weights — the tokenizer is enough, which is what makes
+    this the cheap check to run before paying for a training run. It exists
+    because the same class of mistake has bitten twice already: a torch that
+    `transformers` refused, and a prompt the template renders differently from
+    what the runtime sends.
+    """
+    from statistics import median
+
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
-    prompt, target = render(tokenizer, data[0], tools)
+    tokenizer = AutoTokenizer.from_pretrained(model)
 
-    print(f"rows      : {len(data)}")
-    print(f"tools     : {len(tools)}")
-    print(f"target len: {len(tokenizer(target)['input_ids'])} tokens")
-    print("--- prompt (tail) ---")
+    # 1. the rendered prompt really carries the declarations and the instructions
+    prompt, target = render(tokenizer, data[0], tools, system)
+    names = [tool["function"]["name"] for tool in tools]
+    missing = [name for name in names if name not in prompt]
+    if missing:
+        sys.exit(
+            "the chat template did not render these tool declarations: "
+            f"{', '.join(missing)} — the training prompt would differ from the "
+            "runtime one, which sends `tools` the same way"
+        )
+    # A short, unaccented substring of the first instruction line. A WARNING and
+    # not a failure: whether this template renders `system` is unknown (its body
+    # is a Gemma-derived turn structure), and the *training* text is faithful
+    # either way — inference sends the same message, so the two stay identical.
+    # If it is absent, that is a finding about inference, not about the corpus.
+    if "routeur d actions" not in prompt:
+        print(
+            "WARNING: the rendered prompt does not contain the system instructions.\n"
+            "         This template appears to ignore the 'system' role, so the six\n"
+            "         instruction lines never reach the model in production either.\n"
+            "         Training stays faithful (both sides send the same message).\n"
+            "         To actually deliver them: prepend them in\n"
+            "         `ai/router/window.ts#renderUserTurn` instead of a system message,\n"
+            "         send only the user turn in `router.ts`, then `yarn router-dataset`."
+        )
+    else:
+        print("system     : rendered in the prompt")
+
+    # 2. the target is a complete turn
+    if not target.startswith("<start_function_call>") or not target.endswith(
+        "<end_of_turn>"
+    ):
+        sys.exit(f"malformed target: {target!r}")
+
+    # 3. how long a sequence really is (the `--max-length` the run needs)
+    lengths = []
+    for row in data:
+        text, answer = render(tokenizer, row, tools, system)
+        lengths.append(len(tokenizer(text + answer, add_special_tokens=False)["input_ids"]))
+    longest = max(lengths)
+    suggested = 1024
+    while suggested < longest:
+        suggested *= 2
+
+    print(f"rows       : {len(data)}")
+    print(f"tools      : {len(tools)}, all rendered in the prompt")
+    print(
+        f"sequence   : median {int(median(lengths))} tokens, longest {longest} "
+        f"→ use --max-length {suggested}"
+    )
+    if longest > 2048:
+        print(
+            "WARNING: the prompt has grown past the router preset's ctx-size "
+            "(2048): raise LLAMA_ARG_CTX_SIZE in llm/presets/charlie.ini first"
+        )
+    print("--- prompt tail ---")
     print(prompt[-1200:])
     print("--- target ---")
     print(target)
@@ -91,20 +169,28 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     parser.add_argument("--lr", type=float, default=DEFAULT_LR)
     parser.add_argument("--batch", type=int, default=8)
-    parser.add_argument("--max-length", type=int, default=1024)
+    parser.add_argument(
+        "--max-length",
+        type=int,
+        default=2048,
+        help="sequence budget; `--check` prints the value the corpus needs",
+    )
     args = parser.parse_args()
 
     data = load_jsonl(DATASET / "train.jsonl")
     tools = load_tools()
+    system = load_system()
 
     if args.check:
-        check(data, tools)
+        check(data, tools, system, args.model)
         return
 
-    train(args, data, tools)
+    train(args, data, tools, system)
 
 
-def train(args: argparse.Namespace, data: list[dict], tools: list[dict]) -> None:
+def train(
+    args: argparse.Namespace, data: list[dict], tools: list[dict], system: str
+) -> None:
     """The LoRA run (needs a GPU: torch is imported here, not at module level)."""
     import torch
     from datasets import Dataset
@@ -129,7 +215,7 @@ def train(args: argparse.Namespace, data: list[dict], tools: list[dict]) -> None
     tokenizer = AutoTokenizer.from_pretrained(args.model)
 
     def to_example(row: dict) -> dict:
-        prompt, target = render(tokenizer, row, tools)
+        prompt, target = render(tokenizer, row, tools, system)
         prompt_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
         answer_ids = tokenizer(target, add_special_tokens=False)["input_ids"]
         # -100 masks the prompt: only the answer is learned.
