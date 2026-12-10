@@ -99,7 +99,7 @@ python -m venv .venv && . .venv/bin/activate     # Linux/macOS
 # torch >= 2.6 and transformers < 5 as a PAIR: the cu121 wheels stop at torch
 # 2.5.1, and a transformers that refuses the installed torch runs in
 # "tokenizers only" mode and dies later with `NameError: name 'nn' is not defined`.
-pip install torch "transformers>=4.57,<5" "peft>=0.13,<1" "trl>=0.12,<1" "datasets>=3,<4" accelerate
+pip install torch "transformers>=4.57,<5" "peft>=0.13,<1" "datasets>=3,<4" accelerate
 python train_router.py --check                    # no GPU: prints a rendered example
 python train_router.py                            # LoRA, ~15 min on a small GPU
 ```
@@ -183,6 +183,12 @@ If it still runs out, the levers in order are:
    batch: memory scales with `--batch`, the gradient with the product;
 3. `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (already set in the image);
 4. `--no-logits-slice --batch 2` if the alignment check ever fails.
+
+The trainer is `transformers.Trainer` with a collator written here, not trl's
+`SFTTrainer`: the script tokenizes, masks and packs on its own anyway, and trl
+computes an entropy metric that multiplies the logits by the *full* attention
+mask — which the answer-only logits cannot align with. One library less deciding
+anything about the training loop.
 
 Gradient checkpointing is deliberately *not* enabled: for a 270M model the
 activations are not the problem (the logits were), and it would add a peft

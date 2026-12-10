@@ -59,12 +59,13 @@ RUN python3 -m pip install --no-cache-dir --upgrade pip \
 #
 # Upper bounds exist because a *new major* of transformers is what broke the
 # first build of this image. `unsloth` is deliberately absent: the script only
-# needs transformers + peft + trl, and unsloth pins its own torch (the README
-# names it as an accelerator instead).
+# needs transformers + peft, and unsloth pins its own torch (the README names it
+# as an accelerator instead). `trl` is absent too: the trainer is
+# `transformers.Trainer` with an explicit collator, because trl's own bookkeeping
+# broke the answer-only logits (see train_router.py).
 RUN python3 -m pip install --no-cache-dir \
         "transformers>=4.57,<5" \
         "peft>=0.13,<1" \
-        "trl>=0.12,<1" \
         "datasets>=3,<4" \
         "accelerate>=1.0,<2" \
         sentencepiece \

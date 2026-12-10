@@ -25,7 +25,6 @@ Why this shape rather than a generic SFT script:
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 import sys
 from pathlib import Path
@@ -242,12 +241,16 @@ def train(
     import torch
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import (
+        AutoModelForCausalLM,
+        AutoTokenizer,
+        Trainer,
+        TrainingArguments,
+    )
     from transformers.utils import is_torch_available
-    from trl import SFTConfig, SFTTrainer
 
-    class AnswerLogitsTrainer(SFTTrainer):
-        """`SFTTrainer` that asks the model for the answer's logits only.
+    class AnswerLogitsTrainer(Trainer):
+        """`transformers.Trainer` that asks the model for the answer's logits only.
 
         Gemma3's `lm_head` projects over the **whole** sequence: at batch 8 × 1879
         tokens against a 262 144-word vocabulary that is ~7 GiB of logits, which
@@ -264,8 +267,13 @@ def train(
         tensor would compare position *i* with position *i+1* of a different
         origin — a model that trains with a falling loss on shifted targets.
         `verify_logits_slicing()` below proves the alignment on a real example
-        before the run starts. `transformers >= 4.57` always has the argument for
-        Gemma3 and the image pins `< 5`, so no fallback path is kept here.
+        before the run starts.
+
+        This subclasses `transformers.Trainer`, not trl's `SFTTrainer`: the script
+        already tokenizes, masks and packs by hand, and trl turned out to own
+        decisions this memory fix depends on — it computes an entropy metric that
+        multiplies the (now sliced) logits by the *full* attention mask, which
+        cannot align. One less library in the path of the training loop.
         """
 
         def __init__(self, *init_args, logits_to_keep: int = 0, **init_kwargs):
@@ -334,6 +342,30 @@ def train(
         f"memory     : batch {args.batch} × {longest} tokens, logits_to_keep "
         f"{keep or 'off'} (the whole sequence would be ~{full_logits:.1f} GiB of logits)"
     )
+
+    def collate(features: list[dict]) -> dict:
+        """Right-pad one batch: ids with the pad id, labels with -100, mask with 0.
+
+        Written here rather than borrowed, because both details are load-bearing:
+        a library that pads `labels` with the tokenizer's pad id would train the
+        model to emit padding as an answer, and the padded tail is precisely what
+        `logits_to_keep` slices away.
+        """
+        width = max(len(feature["input_ids"]) for feature in features)
+
+        def pad(rows: list[list[int]], value: int):
+            return torch.tensor([row + [value] * (width - len(row)) for row in rows])
+
+        return {
+            "input_ids": pad(
+                [feature["input_ids"] for feature in features],
+                tokenizer.pad_token_id or 0,
+            ),
+            "attention_mask": pad(
+                [feature["attention_mask"] for feature in features], 0
+            ),
+            "labels": pad([feature["labels"] for feature in features], -100),
+        }
 
     model = AutoModelForCausalLM.from_pretrained(
         args.model, torch_dtype=torch.bfloat16, device_map="auto"
@@ -405,9 +437,10 @@ def train(
 
     trainer = AnswerLogitsTrainer(
         model=model,
+        data_collator=collate,
         train_dataset=dataset,
         logits_to_keep=keep,
-        args=SFTConfig(
+        args=TrainingArguments(
             output_dir=str(HERE / "out"),
             num_train_epochs=args.epochs,
             per_device_train_batch_size=args.batch,
@@ -416,16 +449,15 @@ def train(
             lr_scheduler_type="cosine",
             warmup_ratio=0.03,
             logging_steps=10,
+            # The adapter and the merged model are saved explicitly below.
             save_strategy="no",
-            max_length=args.max_length,
-            packing=False,
-        ),
-        # trl renamed this argument (`tokenizer` → `processing_class`); accept
-        # whichever the pinned version declares instead of pinning trl exactly.
-        **(
-            {"processing_class": tokenizer}
-            if "processing_class" in inspect.signature(SFTTrainer.__init__).parameters
-            else {"tokenizer": tokenizer}
+            # A build tool in a container: no wandb/tensorboard to phone home to.
+            report_to="none",
+            # REQUIRED with peft: `Trainer` prunes the batch keys against the
+            # model's forward signature, and a PeftModel's is `(*args, **kwargs)`
+            # — so it would drop input_ids, labels and attention_mask and train on
+            # nothing at all.
+            remove_unused_columns=False,
         ),
     )
     trainer.train()
