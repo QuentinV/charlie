@@ -216,6 +216,12 @@ def main() -> None:
         help="disable the answer-only logits (then use a much smaller --batch)",
     )
     parser.add_argument(
+        "--no-grad-checkpoint",
+        action="store_true",
+        help="disable gradient checkpointing: faster per step, ~6x the activations "
+        "(needs --batch 4 or less on an 8 GB card)",
+    )
+    parser.add_argument(
         "--max-length",
         type=int,
         default=2048,
@@ -340,7 +346,9 @@ def train(
     full_logits = args.batch * longest * len(tokenizer) * 2 / 1024**3
     print(
         f"memory     : batch {args.batch} × {longest} tokens, logits_to_keep "
-        f"{keep or 'off'} (the whole sequence would be ~{full_logits:.1f} GiB of logits)"
+        f"{keep or 'off'}, gradient checkpointing "
+        f"{'off' if args.no_grad_checkpoint else 'on'} "
+        f"(the whole sequence would be ~{full_logits:.1f} GiB of logits)"
     )
 
     def collate(features: list[dict]) -> dict:
@@ -391,6 +399,16 @@ def train(
         ),
     )
     model.print_trainable_parameters()
+
+    # Gradient checkpointing: with the logits sliced away, the activations are
+    # what fills an 8 GB card — batch × 1879 tokens × 18 layers, ~6.5 GiB at batch
+    # 8 (measured: the run OOMs inside a decoder MLP, not the lm_head). Recomputing
+    # them during the backward pass costs ~25 % more compute and removes most of
+    # that. `enable_input_require_grads` is what makes it work *through* LoRA: the
+    # input embeddings must require gradients, or the recomputed activations have
+    # no path back to the adapter.
+    model.enable_input_require_grads()
+    model.config.use_cache = False  # incompatible with checkpointing
 
     def verify_logits_slicing() -> None:
         """Prove the sliced path gives the same loss as the full sequence.
@@ -453,6 +471,13 @@ def train(
             save_strategy="no",
             # A build tool in a container: no wandb/tensorboard to phone home to.
             report_to="none",
+            # See the note above `enable_input_require_grads`: this is what makes
+            # `--batch 8` fit on an 8 GB card.
+            gradient_checkpointing=not args.no_grad_checkpoint,
+            # The non-reentrant variant is the one that works through LoRA
+            # adapters (the reentrant path is the source of the classic "none of
+            # the inputs have requires_grad=True" failure).
+            gradient_checkpointing_kwargs={"use_reentrant": False},
             # REQUIRED with peft: `Trainer` prunes the batch keys against the
             # model's forward signature, and a PeftModel's is `(*args, **kwargs)`
             # — so it would drop input_ids, labels and attention_mask and train on

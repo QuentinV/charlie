@@ -158,31 +158,49 @@ action-only, 455 ms warm — the reason this corpus exists.
 
 ## Out of memory
 
-The traceback will point at `modeling_gemma3.py` → `lm_head`, not at the model.
-That is expected: **logits are `batch × sequence × vocabulary`**, and this
-vocabulary is 262 144 words:
+Two different walls, in this order — the traceback says which one you hit. **The
+defaults are sized for an 8 GB card (7.5 GiB usable, RTX 5060-class, ~0.2 GiB of
+non-PyTorch overhead)**: they fit with roughly 5 GiB to spare, and every number
+below was validated against a real OOM on that card.
+
+**1. The logits (`modeling_gemma3.py` → `lm_head`).** Logits are
+`batch × sequence × vocabulary`, and this vocabulary is 262 144 words:
 
 | | logits |
 |---|---|
-| batch 8 × 1879 tokens × 262 144 × 2 B | **≈ 7.3 GiB** (the OOM you would see) |
-| batch 8 × 28 kept positions (the answer) × 262 144 × 2 B | **≈ 112 MiB** |
+| batch 8 × 1879 tokens × 262 144 × 2 B | **≈ 7.3 GiB** (the first OOM) |
+| batch 8 × 39 kept positions (the answer) × 262 144 × 2 B | **≈ 116 MiB** |
 
-The script already asks for `logits_to_keep` — the answer's positions only
-(`AnswerLogitsTrainer`) — which is also why it is much faster than a naive run:
-the `lm_head` matmul shrinks by the same factor. Because the model shifts logits
-and labels *internally*, the labels are sliced to the same window too, and the
-script **proves that alignment before training**: it runs one example through the
-full and the sliced path and refuses to start if the two losses differ (an
-off-by-one there would train on shifted targets, with a perfectly healthy-looking
-loss curve).
+The script asks for `logits_to_keep` — the answer's positions only
+(`AnswerLogitsTrainer`) — which is also why it is much faster: the `lm_head`
+matmul shrinks by the same factor. Because the model shifts logits and labels
+*internally*, the labels are sliced to the same window too, and the script
+**proves that alignment before training**: one example through the full and the
+sliced path, refusing to start if the two losses differ (an off-by-one there would
+train on shifted targets with a perfectly healthy loss curve). Measured:
+`3.6891` vs `3.6891`.
 
-If it still runs out, the levers in order are:
+**2. The activations (inside a decoder MLP).** Once the logits are small,
+`batch × 1879 tokens × 18 layers` is what fills an 8 GB card — ~6.5 GiB at batch
+8. **Gradient checkpointing is therefore on by default** (~25 % more compute,
+recomputing instead of storing; `model.enable_input_require_grads()` is what makes
+it work through LoRA).
 
-1. `--batch 4` (then `--batch 2`, `--batch 1`);
-2. `--grad-accum 8` alongside a smaller `--batch`, to keep the same effective
-   batch: memory scales with `--batch`, the gradient with the product;
+If it still runs out, in order:
+
+1. `--batch 4` (then `--batch 2`, `--batch 1`), with `--grad-accum 4` to keep an
+   effective batch of 8: memory scales with `--batch`, the gradient with the
+   product;
+2. `--no-grad-checkpoint` is the opposite lever — *only* with a small batch, since
+   it multiplies activations by ~6;
 3. `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (already set in the image);
 4. `--no-logits-slice --batch 2` if the alignment check ever fails.
+
+One practical note: if the `charlie-llm` container shares this GPU, **stop it
+first** (`docker compose stop llm`) — a loaded chat or vision model holds its
+VRAM for as long as it is warm, and the training run would be fighting it. The
+0.21 GiB of non-PyTorch memory in the OOM message above is how you tell: if it
+says several GiB, something else is on the card.
 
 The trainer is `transformers.Trainer` with a collator written here, not trl's
 `SFTTrainer`: the script tokenizes, masks and packs on its own anyway, and trl
