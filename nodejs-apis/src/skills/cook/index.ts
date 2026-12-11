@@ -17,7 +17,7 @@ import { renderSessionContext, sessionForEcho } from '../../echo/cook';
 import { SkillContext } from '../../types';
 
 /**
- * Context `cooking` of `ai/nlu/intents.yml`.
+ * Context `cooking`
  *
  * Active as soon as the device that is speaking has a cooking session. It adds
  * the progress/next/finish intents to the router and tells the model which

@@ -1,4 +1,5 @@
 import { resolveContextsOf } from './contexts';
+import { recipesContext } from './recipes/context';
 import { Skill } from '../types';
 
 /**
@@ -33,7 +34,11 @@ describe('resolveContextsOf', () => {
         ];
 
         await expect(resolveContextsOf(skills, { echoIp: '1.2.3.4' })).resolves.toEqual(
-            { names: ['one', 'three'], prompts: ['P1', 'P3'] }
+            {
+                names: ['one', 'three'],
+                prompts: ['P1', 'P3'],
+                focus: {},
+            }
         );
     });
 
@@ -83,6 +88,7 @@ describe('resolveContextsOf', () => {
         await expect(resolveContextsOf(skills)).resolves.toEqual({
             names: ['x'],
             prompts: ['one', 'two'],
+            focus: {},
         });
     });
 
@@ -99,6 +105,73 @@ describe('resolveContextsOf', () => {
         await expect(resolveContextsOf([{ id: 'plain' }])).resolves.toEqual({
             names: [],
             prompts: [],
+            focus: {},
+        });
+    });
+
+    it('aggregates the workspace and focus of the active contexts', async () => {
+        const skills: Skill[] = [
+            {
+                id: 'a',
+                contexts: [
+                    {
+                        name: 'shopping',
+                        workspace: 'shopping',
+                        resolve: () => ({
+                            active: true,
+                            workspace: 'shopping',
+                            focus: { text: 'lait' },
+                        }),
+                    },
+                ],
+            },
+            {
+                id: 'b',
+                contexts: [
+                    {
+                        name: 'off',
+                        workspace: 'other',
+                        resolve: () => ({ active: false }),
+                    },
+                ],
+            },
+        ];
+
+        await expect(resolveContextsOf(skills)).resolves.toEqual({
+            names: ['shopping'],
+            prompts: [],
+            workspace: 'shopping',
+            focus: { text: 'lait' },
+        });
+    });
+});
+
+/**
+ * The recipes provider, next to its skill. It is what makes "sauvegarde la"
+ * resolvable: without it the `recipes` workspace existed in the memory and
+ * answered for nothing, so the follow-up of a search resolved to nothing at all.
+ */
+describe('recipesContext', () => {
+    it('claims a turn only while the conversation is about recipes', () => {
+        // `resolve` is synchronous: nothing here reads the memory or the database.
+        expect(
+            recipesContext.resolve({ focus: { workspace: 'recipes' } })
+        ).toEqual({ active: true, workspace: 'recipes' });
+        expect(
+            recipesContext.resolve({ focus: { workspace: 'shopping' } })
+        ).toEqual({ active: false });
+        expect(recipesContext.resolve({})).toEqual({ active: false });
+    });
+
+    it('publishes the recipe the follow-up leaves out', () => {
+        expect(
+            recipesContext.resolve({
+                focus: { workspace: 'recipes', lastSlots: { text: 'muffins' } },
+            })
+        ).toEqual({
+            active: true,
+            workspace: 'recipes',
+            focus: { recipe: 'muffins' },
         });
     });
 });

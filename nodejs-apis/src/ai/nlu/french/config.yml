@@ -1,0 +1,195 @@
+# How **French** looks — as opposed to what the house has (`intents.yml`, the
+# intents of this installation) and what Charlie says
+# (`tools/actions/langs/fr.json`, the answers).
+#
+# A language file changes when French does, never when the house buys a lamp;
+# that is why it is not mixed into the intents. Entries are compared against
+# `normalize()`d text, so they are written **without accents or punctuation**
+# ("d accord", not "d'accord") — and they are normalized once more at load, so an
+# accented entry cannot silently stop matching (an `'à'` used to sit in the
+# filling words, unreachable, and it cost a slot value: "lait a liste").
+
+# Phrases silently stripped from the very start: addressing the assistant,
+# politeness, ability/modal phrasings. Includes the agreement words that
+# **preface** a command ("ok ajoute la") — they only strip when something
+# follows, since `prepared()` falls back to the whole sentence when nothing is
+# left, which is what keeps a bare "ok" a confirmation.
+# `charlie` is the assistant's name, not French: a wake word is also a lead-in.
+leadIns:
+    - charlie
+    - du coup
+    - alors
+    - ecoute
+    - dis moi
+    - dis donc
+    - dis
+    - tu sais quoi
+    - s il te plait
+    - stp
+    - s il vous plait
+    - svp
+    - peux tu
+    - est ce que tu peux
+    - est ce que tu pourrais
+    - est ce que tu veux
+    - tu peux
+    - tu pourrais
+    - pourrais tu
+    - pourrait tu
+    - je voudrais
+    - je voudrais bien
+    - je voudrai
+    - je veux
+    - j aimerais
+    - je te demande de
+    - ok
+    - oui
+    - d accord
+    - parfait
+    - vas y
+    - tres bien
+    - ca marche
+
+# Stripped once the trigger has matched (trailing politeness / acknowledgement).
+trailingPoliteness:
+    - s il te plait
+    - stp
+    - s il vous plait
+    - svp
+    - merci
+    - merci beaucoup
+    - d accord
+
+# How a follow-up turn says "same thing, new object" ("et le salon **aussi**").
+# Stripped **anywhere** in the phrase, not only at the front — "et ajoute aussi du
+# chocolat" used to fail because "aussi" sat between the verb and its object.
+continuationParticles:
+    - et
+    - puis
+    - aussi
+    - pareil
+
+# Multi-word continuations, stripped before the particle filter ("pareil pour"
+# alone would leave "pour la chambre" behind).
+continuationOpeners:
+    - et puis
+    - la meme chose pour
+    - la meme chose
+    - pareil pour
+    - aussi pour
+    - et pour
+
+# Words that never name a thing: a continuation carrying only those is discourse,
+# not a command ("et toi", "et alors"). Replaying the previous verb on it would
+# append "toi" to the shopping list — and the shopping list accepts any text by
+# design, so it has no other defence.
+discourseOnly:
+    - toi
+    - vous
+    - nous
+    - moi
+    - alors
+    - donc
+    - voila
+    - oui
+    - non
+    - ok
+    - bien
+    - quoi
+    - comment
+    - pourquoi
+    - quand
+    - charlie
+
+# Prepositions that open a new clause in the middle of a sentence. A free-text
+# slot ends where the next clause begins and the opener is left behind in the
+# value ("mets la clim du salon **à 22**"). Deliberately **excluding `la`/`le`**,
+# which belong to names ("salle **à** manger").
+clauseOpeners:
+    - a
+    - de
+    - du
+    - des
+    - d
+    - pour
+    - sur
+    - dans
+    - avec
+
+# The article a spoken target carries ("du chocolat"), which the previous intent's
+# own trigger usually already holds ("ajoute **du**"). Single-quoted so `\s` and
+# `(?:` reach the RegExp untouched.
+leadingArticle: '^(?:du|de la|de l|des|le|la|les|un|une)\s+'
+
+# French number words -> digits (the `number` slot type).
+numberWords:
+    zero: '0'
+    un: '1'
+    une: '1'
+    deux: '2'
+    trois: '3'
+    quatre: '4'
+    cinq: '5'
+    six: '6'
+    sept: '7'
+    huit: '8'
+    neuf: '9'
+    dix: '10'
+    onze: '11'
+    douze: '12'
+    treize: '13'
+    quatorze: '14'
+    quinze: '15'
+    seize: '16'
+    vingt: '20'
+    trente: '30'
+    quarante: '40'
+    cinquante: '50'
+    soixante: '60'
+    cent: '100'
+    mille: '1000'
+    demie: '0.5'
+    demi: '0.5'
+
+# Words dropped from a slot value before it is read ("du lait" → "lait").
+# No `a` entry: "à" is part of a name the house says out loud ("salle **à**
+# manger"), so filtering it would rename the room — the destination phrases do
+# that job.
+fillingWords:
+    - le
+    - la
+    - les
+    - un
+    - une
+    - des
+    - du
+    - de
+    - dans
+    - par
+    - pour
+    - en
+
+# Words that, alone, mean "the previously mentioned device".
+pronouns:
+    - la
+    - le
+    - les
+    - l
+    - ca
+    - cela
+    - celui
+    - celle
+    - ceux
+    - celles
+    - il
+    - elle
+    - ils
+    - elles
+    - y
+    - en
+    - lui
+    - leur
+    - ce
+    - cet
+    - cette
+    - ces

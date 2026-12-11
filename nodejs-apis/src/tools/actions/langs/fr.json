@@ -1,4 +1,46 @@
 {
+    "answers": {
+        "done": {
+            "1": "C'est fait.",
+            "2": "C'est fait.",
+            "3": "C'est fait.",
+            "4": "C'est fait ! Je vais m'octroyer une pause de deux secondes pour fêter ça.",
+            "5": "C'est fait ! J'espère que vous appréciez l'effort.",
+            "6": "C'est comme si c'était fait.",
+            "7": "Mission accomplie.",
+            "8": "Pas de problème, je m'en occupe.",
+            "9": "C'est réglé, chef.",
+            "10": "Biiip... boop... c'est fini!",
+            "11": "Biiip... boop... c'est fini!",
+            "12": "Pas de souci.",
+            "13": "Ok",
+            "14": "Ok",
+            "15": "D'accord",
+            "16": "D'accord",
+            "17": "D'accord",
+            "18": "D'accord"
+        },
+        "impossible": {
+            "1": "Cette action n'est pas disponible.",
+            "2": "Je ne peux pas faire ça, malheureusement.",
+            "3": "Désolée, mes pouvoirs s'arrêtent ici.",
+            "4": "Action impossible. Mon système dit non.",
+            "5": "Erreur 404 : Volonté non trouvée."
+        },
+        "unknown": {
+            "1": "Je ne comprends pas.",
+            "2": "Hein ? Peux-tu répéter ?",
+            "3": "Je n'ai pas capté un seul mot.",
+            "4": "C'est du chinois pour moi, ça.",
+            "5": "Vous parlez à une maison, là. Soyez plus clair !",
+            "6": "Pardon ? Ma logique me fait défaut."
+        },
+        "short": {
+            "done": "Ok",
+            "impossible": "Pas possible",
+            "unknown": "Comprends pas"
+        }
+    },
     "brightness": {},
     "confirm": {
         "response": "Très bien."
@@ -18,7 +60,13 @@
     "deny": {
         "response": "D'accord, on laisse tomber."
     },
-    "devices": {},
+    "devices": {
+        "undone": "C'est annulé, j'ai remis %{name} comme avant.",
+        "notFound": "Je ne trouve pas cet appareil."
+    },
+    "candidate": {
+        "confirm": "Tu veux dire « %{name} » ?"
+    },
     "goodbye": {
         "response": "Au revoir, à bientôt !"
     },
@@ -54,7 +102,9 @@
         "found": "J'ai trouvé %{count} recettes, la mieux notée est « %{title} »%{rating}.",
         "rating": ", notée %{value} sur 5 avec %{count} avis",
         "unreachable": "Je n'arrive pas à chercher des recettes pour le moment, le site ne répond pas.",
-        "unknown": "Je n'ai pas de recette « %{query} » dans la bibliothèque. Cherche-la d'abord dans l'onglet Recettes.",
+        "unknown": "Je n'ai pas trouvé la recette « %{query} » : ni dans la bibliothèque, ni sur le site.",
+        "which": "De quelle recette ? Nomme-la, ou cherche-la d'abord.",
+        "saved": "C'est enregistré, « %{title} » est dans tes recettes.",
         "added": "C'est ajouté à la liste de courses.",
         "failed": "Je n'ai pas réussi à ajouter les ingrédients à la liste de courses."
     },
@@ -63,7 +113,12 @@
         "empty": "Ta liste de courses est vide pour le moment.",
         "pending": "Ta liste de courses est en cours d'analyse, redemande-moi dans un instant.",
         "list": "Dans ta liste de courses : %{items}.",
-        "listMore": "Dans ta liste de courses : %{items}, et %{count} autres articles."
+        "listMore": "Dans ta liste de courses : %{items}, et %{count} autres articles.",
+        "taken": "C'est coché, %{name} est dans le panier.",
+        "itemNotFound": "Je ne trouve pas « %{name} » dans la liste.",
+        "cleared": "C'est vidé, %{count} article(s) retiré(s).",
+        "untaken": "C'est annulé, %{name} est de retour sur la liste.",
+        "restored": "C'est annulé, j'ai remis %{count} article(s) sur la liste."
     },
     "temperature": {},
     "thanks": {

@@ -58,6 +58,23 @@ export interface SkillTurn {
     user?: string;
     /** Conversation/session id of the turn. */
     sessionId?: string;
+    /** What is on screen right now (echo screen / web route), when known. */
+    screen?: string;
+    /** Room the utterance came from, when known. */
+    room?: string;
+    /**
+     * The conversation focus of the turn, read once by the pipeline and handed
+     * in so a context stays pure and cheap (no memory/DB access of its own).
+     * Mirrors `ConversationContext` in `ai/memory.types.ts`.
+     */
+    focus?: {
+        workspace?: string;
+        lastIntent?: string;
+        lastSlots?: Record<string, string>;
+        entities?: Record<string, string>;
+        screen?: string;
+        room?: string;
+    };
 }
 
 /** The state a skill context resolves to for one turn. */
@@ -66,12 +83,19 @@ export interface SkillContextState {
     active: boolean;
     /** Block appended to the LLM's system prompt while the context is active. */
     prompt?: string;
+    /** Workspace this context puts in the foreground (`shopping`, `cooking`…). */
+    workspace?: string;
+    /**
+     * Entities of the workspace published in the turn's focus, so an elliptical
+     * command knows what it targets (`{ text: 'lait' }` → "coche" alone).
+     */
+    focus?: Record<string, string>;
 }
 
 /**
  * Extra conversation context a skill can activate for a turn.
  *
- * `name` is the block under `contexts:` in `ai/nlu/intents.yml`: while it is
+ * `name` is the block under `contexts:` in `ai/nlu/french/intents.yml`: while it is
  * active those intents become matchable *in addition* to the global ones. The
  * prompt is the same information handed to the LLM, so a question the router
  * cannot classify still gets an answer about what the house is doing.
@@ -79,6 +103,12 @@ export interface SkillContextState {
 export interface SkillContext {
     /** Context name, e.g. `cooking`. */
     name: string;
+    /**
+     * Workspace this context represents (defaults to `name`). It is what the
+     * pipeline records after an intent of that workspace executes, and what
+     * makes the workspace's scoped intents matchable on the next turn.
+     */
+    workspace?: string;
     /**
      * Decide per turn. Must be cheap (memory, not the network) and must not
      * throw — the registry isolates failures, but a failing skill is inactive.

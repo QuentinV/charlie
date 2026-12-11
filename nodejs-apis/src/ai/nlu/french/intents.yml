@@ -9,6 +9,22 @@
 # A context narrows what *extra* phrases mean; it never disables a global
 # intent, so "allume la lumière" keeps working while a recipe is on screen.
 # `slots:` and `synonyms:` below are shared by both levels.
+
+# The phrases that close an utterance **after** the object, for the intents that
+# put something on the shopping list ("ajoute du lait **à la liste de courses**").
+# One anchor rather than the same ten phrases on two intents.
+destinations: &destinations
+    - a la liste de courses
+    - a ma liste de courses
+    - dans la liste de courses
+    - sur la liste de courses
+    - a la liste
+    - a ma liste
+    - dans la liste
+    - sur la liste
+    - aux courses
+    - de courses
+
 intents:
     greet:
         starts:
@@ -126,6 +142,8 @@ intents:
     # pâtes". `wait` above stays the blocking delay of automation action nodes.
     setTimer:
         starts:
+            - ajoute une alarme
+            - ajoute un minuteur
             - mets un minuteur
             - met un minuteur
             - mets le minuteur
@@ -167,6 +185,7 @@ intents:
         starts:
             - quels minuteurs
             - quelles minuteurs
+            - quels sont les minuteurs
             - liste mes minuteurs
             - liste les minuteurs
             - mes minuteurs
@@ -327,6 +346,13 @@ intents:
 
     # --- Shopping list (raw requests are structured in the background) ---
     # "ajoute du lait à ma liste de courses", "ajoute des pommes et du pain"
+    #
+    # `ends:` = the phrases that close the utterance **after** the object. They are
+    # stripped from the end of the `text` slot, so the destination belongs to the
+    # command and not to the item ("lait", never "lait a liste"). Declared **here**
+    # rather than as a global table, so an intent whose object legitimately ends
+    # with those words keeps them — and never in `prepared()`: the "liste de
+    # courses" trigger of `askShoppingList` sits at the end of its own phrase.
     addShoppingItem:
         starts:
             - ajoute du
@@ -344,6 +370,7 @@ intents:
             - rajoute a la liste
             - mets sur la liste
             - mets dans la liste
+        ends: *destinations
         slots:
             - text
 
@@ -393,6 +420,8 @@ intents:
             - cherche moi une recette
             - cherche des recettes
             - cherche moi des recettes
+            - je cherche une recette
+            - je cherche des recettes
             - trouve une recette
             - trouve moi une recette
             - trouve des recettes
@@ -402,7 +431,13 @@ intents:
         slots:
             - text
 
-    # "ajoute les ingrédients de la recette au poulet basquaise"
+    # "ajoute les ingrédients de la recette au poulet basquaise" — the phrase names
+    # its recipe, so it is **self-sufficient and stays global**: from an echo, with
+    # no prior search and no tab open, it is the only way in.
+    # The elliptical forms ("ajoute ses ingrédients", "…aux courses") lean on the
+    # conversation instead: `fromFocus` takes the recipe from the context (the
+    # `recipes` one publishes it) and the action **asks which recipe** when there is
+    # none — it never imports whatever a leftover query happens to rank first.
     addRecipeIngredients:
         starts:
             - ajoute les ingredients de la recette
@@ -411,8 +446,17 @@ intents:
             - mets les ingredients de
             - ajoute les ingredients du
             - mets les ingredients du
+            - ajoute les ingredients aux courses
+            - mets les ingredients aux courses
+            - ajoute les ingredients a la liste
+            - mets les ingredients a la liste
+            - ajoute les ingredients
+            - ajoute ses ingredients
+            - mets ses ingredients
+        ends: *destinations
         slots:
-            - text
+            - key: text
+              fromFocus: recipe
 
     # --- Cooking the dish (the library above is about finding/saving recipes) ---
     # "cuisine le gratin dauphinois", "je commence la recette" — asking to cook is
@@ -466,6 +510,20 @@ intents:
             - non merci
             - non pas
             - je ne veux pas
+
+    # "non, pas ça" right after an action: take it back (one-turn undo). Only
+    # fires when a reversible action is pending — otherwise the word keeps its
+    # ordinary meaning (see `ai/undo.ts`).
+    undo:
+        starts:
+            - annule ça
+            - annule ca
+            - non pas ca
+            - pas ca
+            - finalement non
+            - remets comme avant
+            - remets tout comme avant
+            - je me suis trompe
 
     remember:
         starts:
@@ -529,6 +587,78 @@ contexts:
                     - recette terminee
                     - termine la recette
                     - fin de la recette
+
+    # Recipes: the elliptical follow-ups of a recipe the conversation is about.
+    # "sauvegarde la", "ajoute la" — active only while the focus workspace is
+    # `recipes` (a previous search set it, see `WORKSPACE_BY_INTENT`). The trigger
+    # is the verb; `fromFocus` supplies the recipe it left out, which this context
+    # publishes as its query (the announced candidate is reproducible from it —
+    # same ranking — so nothing has to be remembered anywhere else).
+    #
+    # **Inside this workspace the save verbs target the recipe you are looking
+    # at**; outside it they keep their scan meaning (`saveScanToRecipes`). The
+    # scoped trigger wins an exact tie, and that override is what a context is for.
+    #
+    # The ingredient verbs do **not** live here: "ajoute les ingrédients de la
+    # recette au poulet basquaise" names its recipe, and "ajoute ses ingrédients"
+    # simply takes the recipe from this context — both are global intents with a
+    # `fromFocus` slot (see the global `addRecipeIngredients`).
+    recipes:
+        workspace: recipes
+        intents:
+            saveRecipe:
+                starts:
+                    - sauvegarde la
+                    - sauvegarde la recette
+                    - enregistre la
+                    - enregistre la recette
+                    - enregistre cette recette
+                    - garde la
+                    - garde la recette
+                    # "ajoute la" is the **recipe** — the house asked for it, not for
+                    # its ingredients; those are named ("les ingrédients aux courses",
+                    # a global intent). Guessing would put a recipe's worth of
+                    # groceries on the shopping list unasked.
+                    - ajoute la
+                    - ajoute la recette
+                    - ajoute cette recette
+                    - ajoute la recette a mes recettes
+                    - mets la recette dans mes recettes
+                slots:
+                    - key: text
+                      fromFocus: recipe
+
+    # Shopping: the elliptical commands of a list the conversation is about.
+    # "coche le lait", "vide" — active only while the focus workspace is
+    # `shopping` (set by a previous shopping turn, see `WORKSPACE_BY_INTENT`).
+    # A **one-word trigger is the verb**: it carries the context by itself, and
+    # `fromFocus` supplies the object it left out ("coche" alone).
+    shopping:
+        workspace: shopping
+        intents:
+            takeShoppingItem:
+                starts:
+                    - coche
+                    - raye
+                    - prends
+                    - j ai pris
+                slots:
+                    - key: text
+                      fromFocus: text
+            clearList:
+                starts:
+                    - vide
+                    - efface
+
+    # Devices: **no scoped intent of its own**. The carry-over ("et le salon
+    # aussi") is one frame in `flow.ts` (`continuationTarget` +
+    # `carryOverCandidates`), shared by every workspace. It used to live here as
+    # `repeatLast` — a copy of the same grammar per workspace, which is why it
+    # worked for devices and silently failed for the shopping list ("et aussi du
+    # chocolat" never resolved). See `ai/nlu/README.md`.
+    devices:
+        workspace: devices
+        intents: {}
 
 slots:
     plurial:

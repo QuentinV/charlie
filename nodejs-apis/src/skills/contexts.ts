@@ -7,12 +7,16 @@
  */
 import { Skill, SkillTurn } from '../types';
 
-/** What the active contexts give a turn: intent names and prompt blocks. */
+/** What the active contexts give a turn: intent names, prompt blocks, focus. */
 export interface ResolvedSkillContexts {
     /** Names to pass to `findIntent(text, { contexts })`, deduplicated. */
     names: string[];
     /** Blocks for the LLM's system prompt, in registry order. */
     prompts: string[];
+    /** Foreground workspace (the first active context that declares one). */
+    workspace?: string;
+    /** Merged entities of the active contexts, for `fromFocus` slots. */
+    focus: Record<string, string>;
 }
 
 /**
@@ -28,6 +32,8 @@ export async function resolveContextsOf(
 ): Promise<ResolvedSkillContexts> {
     const names: string[] = [];
     const prompts: string[] = [];
+    const focus: Record<string, string> = {};
+    let workspace: string | undefined;
 
     for (const skill of skillList) {
         for (const context of skill.contexts ?? []) {
@@ -50,8 +56,17 @@ export async function resolveContextsOf(
             if (state.prompt) {
                 prompts.push(state.prompt);
             }
+            // First active context wins the foreground; later ones only add
+            // entities (a camera and a recipe can coexist).
+            const ws = state.workspace ?? context.workspace;
+            if (ws && !workspace) {
+                workspace = ws;
+            }
+            if (state.focus) {
+                Object.assign(focus, state.focus);
+            }
         }
     }
 
-    return { names, prompts };
+    return { names, prompts, workspace, focus };
 }

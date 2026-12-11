@@ -39,6 +39,7 @@ jest.mock('../../../devices', () => ({
 }));
 
 import tools from './devices';
+import { answer, getPending, resetPendingForTest } from '../../../ai/pending';
 import {
     changeDeviceState,
     getDeviceCapabilities,
@@ -66,6 +67,92 @@ const GATE = {
     externalId: 'gate.1',
     state: { power: 'off' },
 };
+
+describe('device actions — one candidate when the request is ambiguous', () => {
+    const LAMPS = [
+        {
+            _id: 'l1',
+            name: 'Lampe du bureau',
+            type: 'light',
+            provider: 'p3',
+            externalId: 'light.bureau',
+            state: { power: 'off' },
+        },
+        {
+            _id: 'l2',
+            name: 'Lampe du salon',
+            type: 'light',
+            provider: 'p3',
+            externalId: 'light.salon',
+            state: { power: 'off' },
+        },
+    ];
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        resetPendingForTest();
+        store.devices.length = 0;
+        store.rooms.length = 0;
+        store.devices.push({ ...LAMPS[0] }, { ...LAMPS[1] });
+        capabilities.mockResolvedValue({ state: [{ key: 'level' }] });
+        state.mockResolvedValue({ power: 'on', level: 30 });
+        change.mockResolvedValue(true);
+    });
+
+    test('offers ONE device, not a menu of the first three', async () => {
+        // "la lampe" names no device, so the type finds several: the request used
+        // to answer "précise la pièce, par exemple: <3 names in database order>".
+        const reply = (await tools.setBrightness.exec({
+            freeText: 'la lampe',
+            slots: { number: '50' },
+            sessionId: 's1',
+        })) as string;
+
+        const asked = getPending({ sessionId: 's1' });
+        expect(asked?.options?.length).toBe(1);
+        // The answer names a **device** — the question used to ask for a room.
+        expect(asked?.slot).toBe('deviceName');
+        expect(reply).toContain(asked?.options?.[0] ?? '');
+    });
+
+    test('a "oui" answers the question, and the name resolves to that device', async () => {
+        await tools.setBrightness.exec({
+            freeText: 'la lampe',
+            slots: { number: '50' },
+            sessionId: 's1',
+        });
+
+        const answered = answer({ sessionId: 's1' }, 'oui');
+        const proposed = getPending({ sessionId: 's1' });
+        expect(proposed).toBeUndefined(); // consumed
+        expect(answered?.slots?.deviceName).toBeTruthy();
+
+        const target = store.devices.find(
+            (d) => d.name === answered?.slots?.deviceName
+        );
+        expect(target).toBeDefined();
+
+        // Re-running the intent with the answer acts on **that** lamp.
+        await tools.setBrightness.exec({
+            ...(answered as any),
+            sessionId: 's1',
+        });
+        expect(change).toHaveBeenCalledWith(target?._id, { level: 50 });
+    });
+
+    test('a "non" cancels, and answers nothing', async () => {
+        await tools.setBrightness.exec({
+            freeText: 'la lampe',
+            slots: { number: '50' },
+            sessionId: 's1',
+        });
+        change.mockClear();
+
+        expect(answer({ sessionId: 's1' }, 'non')).toBeUndefined();
+        expect(getPending({ sessionId: 's1' })).toBeUndefined();
+        expect(change).not.toHaveBeenCalled();
+    });
+});
 
 describe('device actions — nuance partial move', () => {
     beforeEach(() => {

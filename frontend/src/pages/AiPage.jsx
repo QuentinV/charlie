@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { Box } from '@mui/material';
+import { useLocation } from 'react-router-dom';
 import TauVisualizer from '../components/AIAvatar/TauVisualizer';
 import { api, getToken } from '../api/charlie';
 import { MicCapture } from '../audio/micCapture';
@@ -21,6 +22,7 @@ const INSECURE_REPLY = () => i18n.t('ai.insecureReply');
  * are handled by the server, exactly like the echo devices.
  */
 export const AiPage = () => {
+    const location = useLocation();
     const [messages, setMessages] = useState(
         /** @type {Array<{sender: string; text: string}>} */ ([])
     );
@@ -47,17 +49,61 @@ export const AiPage = () => {
     const followUpRef = useRef(false);
     const playingRef = useRef(false);
     const lastLevelAtRef = useRef(0);
+    // What this page is showing, sent with every turn: the server reads it as
+    // the conversation context ("coche le lait" with the Courses tab open).
+    const screenRef = useRef('home');
 
     useEffect(() => {
         hotwordRef.current = hotwordEnabled;
     }, [hotwordEnabled]);
+
+    // Track the active tab so each turn carries it as the `screen` context.
+    useEffect(() => {
+        screenRef.current =
+            location.pathname.split('/').filter(Boolean)[0] || 'home';
+    }, [location.pathname]);
+
+    /**
+     * Completions for the draft, fetched while the person types: what the house
+     * already knows (the corpus, the device and room names), never a generated
+     * sentence. Debounced — one request per pause, not per keystroke — and
+     * best-effort: a failed fetch just means no list.
+     */
+    const [suggestions, setSuggestions] = useState([]);
+
+    useEffect(() => {
+        const draft = input.trim();
+        if (draft.length < 2) {
+            setSuggestions([]);
+            return undefined;
+        }
+
+        const timer = setTimeout(async () => {
+            const res = await api(
+                `assistant/suggest?q=${encodeURIComponent(draft)}`
+            ).catch(() => null);
+            const rows = Array.isArray(res?.suggestions) ? res.suggestions : [];
+            setSuggestions(rows.map((row) => row?.text).filter(Boolean));
+        }, 250);
+
+        return () => clearTimeout(timer);
+    }, [input]);
 
     const pushUser = useCallback(
         (text) => setMessages((prev) => [...prev, { sender: 'me', text }]),
         []
     );
     const pushReply = useCallback(
-        (text) => setMessages((prev) => [...prev, { sender: 'Charlie', text }]),
+        /**
+         * An assistant reply, with the candidates of the question it just asked
+         * (`pending.options`) when there are any — the chat renders them as
+         * clickable answers.
+         */
+        (text, options = []) =>
+            setMessages((prev) => [
+                ...prev,
+                { sender: 'Charlie', text, options },
+            ]),
         []
     );
 
@@ -97,7 +143,13 @@ export const AiPage = () => {
             onStart: ({ manual }) => {
                 const ws = chatWsRef.current;
                 if (ws?.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.stringify({ c: 'start', manual }));
+                    ws.send(
+                        JSON.stringify({
+                            c: 'start',
+                            manual,
+                            screen: screenRef.current,
+                        })
+                    );
                 }
                 // The user is answering: the "waiting for a reply" hint ends
                 // here, and the next server turn re-arms it if needed.
@@ -281,7 +333,10 @@ export const AiPage = () => {
                         pushReply(
                             typeof payload.v === 'string'
                                 ? payload.v
-                                : FALLBACK_REPLY()
+                                : FALLBACK_REPLY(),
+                            // The candidates of the question this reply just asked:
+                            // the chat shows them as clickable answers.
+                            Array.isArray(payload.options) ? payload.options : []
                         );
                         setBusy(false);
                     } else if (payload.c === 'playAudio') {
@@ -344,7 +399,10 @@ export const AiPage = () => {
 
         const ws = chatWsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(trimmed);
+            // JSON frame (not bare text) so the active tab travels with it.
+            ws.send(
+                JSON.stringify({ text: trimmed, screen: screenRef.current })
+            );
             return; // the reply (text + audio) comes back over the socket
         }
 
@@ -352,7 +410,10 @@ export const AiPage = () => {
         try {
             const res = await api('assistant/chat', {
                 method: 'POST',
-                body: JSON.stringify({ message: trimmed }),
+                body: JSON.stringify({
+                    message: trimmed,
+                    screen: screenRef.current,
+                }),
             });
             const reply =
                 typeof res === 'string' && res.trim() ? res : FALLBACK_REPLY();
@@ -415,7 +476,11 @@ export const AiPage = () => {
                 messages={messages}
                 input={input}
                 onInputChange={setInput}
-                onSend={() => send(input)}
+                onSend={(text) => {
+                    send(typeof text === 'string' ? text : input);
+                }}
+                suggestions={suggestions}
+                onPickSuggestion={setInput}
                 onToggleMic={onToggleMic}
                 isListening={isListening || awaitingReply}
                 busy={busy}

@@ -6,6 +6,7 @@ import {
     TextField,
     IconButton,
     Avatar,
+    Chip,
     Stack,
     alpha,
 } from '@mui/material';
@@ -43,6 +44,8 @@ export default function TauVisualizer({
     input = '',
     onInputChange = () => {},
     onSend = () => {},
+    suggestions = [],
+    onPickSuggestion = () => {},
     onToggleMic = () => {},
     onToggleHotword = () => {},
     hotwordEnabled = false,
@@ -503,6 +506,33 @@ export default function TauVisualizer({
                                 >
                                     {msg.text}
                                 </Typography>
+                                {msg.options?.length > 0 && (
+                                    <Stack
+                                        direction="row"
+                                        spacing={0.5}
+                                        sx={{ mt: 0.75, flexWrap: 'wrap', gap: 0.5 }}
+                                    >
+                                        {msg.options.map((option) => (
+                                            <Chip
+                                                key={option}
+                                                size="small"
+                                                label={option}
+                                                onClick={() => onSend(option)}
+                                                sx={{
+                                                    bgcolor:
+                                                        'rgba(0,225,255,0.18)',
+                                                    color: 'text.primary',
+                                                    border:
+                                                        '1px solid rgba(0,225,255,0.35)',
+                                                    '&:hover': {
+                                                        bgcolor:
+                                                            'rgba(0,225,255,0.3)',
+                                                    },
+                                                }}
+                                            />
+                                        ))}
+                                    </Stack>
+                                )}
                             </Box>
                         </Stack>
                     ))}
@@ -548,6 +578,49 @@ export default function TauVisualizer({
                         </Stack>
                     )}
                 </Paper>
+                {/* Completions for the draft, above the field: what the house already
+                    knows (`assistant/suggest`), never a generated sentence. A click
+                    **fills the field** (Google semantics) — unlike the chips inside an
+                    answer, which *send*, because there they answer a question. */}
+                {suggestions.length > 0 && (
+                    <Box
+                        sx={{
+                            position: 'absolute',
+                            left: '50%',
+                            bottom: { xs: 74, sm: 76 },
+                            transform: 'translateX(-50%)',
+                            width: { xs: '94%', sm: 560, md: 640 },
+                            maxWidth: '94%',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 0.5,
+                            zIndex: 6,
+                        }}
+                    >
+                        {suggestions.map((suggestion) => (
+                            <Chip
+                                key={suggestion}
+                                size="small"
+                                label={suggestion}
+                                onClick={() => onPickSuggestion(suggestion)}
+                                sx={{
+                                    justifyContent: 'flex-start',
+                                    bgcolor: 'rgba(8, 10, 14, 0.72)',
+                                    color: 'text.primary',
+                                    border: '1px solid rgba(255,215,0,0.22)',
+                                    backdropFilter: 'blur(8px)',
+                                    '& .MuiChip-label': {
+                                        width: '100%',
+                                        textAlign: 'left',
+                                    },
+                                    '&:hover': {
+                                        bgcolor: 'rgba(255,215,0,0.18)',
+                                    },
+                                }}
+                            />
+                        ))}
+                    </Box>
+                )}
                 <Box
                     sx={{
                         position: 'absolute',

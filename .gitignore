@@ -159,3 +159,5 @@ IDEA_NLU.md
 # Service tokens the brain mints for co-located services (secrets on disk).
 nodejs-apis/.private
 camera_plan.md
+
+plans

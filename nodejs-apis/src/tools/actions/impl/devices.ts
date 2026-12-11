@@ -12,6 +12,9 @@ import { cs } from '../../../core/db';
 import Fuse from 'fuse.js';
 import { changeDeviceState, getDeviceCapabilities, getDeviceState } from '../../../devices';
 import { normalizeAndSplit } from './../../../ai/nlu/utils';
+import { setPending } from '../../../ai/pending';
+import { setUndo } from '../../../ai/undo';
+import { t } from '../langs';
 import {
     applyDelta,
     isRelativeLevel,
@@ -30,6 +33,12 @@ interface DeviceRequest {
         plurial?: 'plurial';
         predefinedRoom?: string;
         deviceId?: string;
+        /**
+         * The **device name** the assistant itself proposed when a request was
+         * ambiguous ("tu veux dire « Lampe du bureau » ?"). Filled by
+         * `ai/pending.ts`, never by the NLU, so it is not in `intents.yml`.
+         */
+        deviceName?: string;
         /** Degree of a move: `slightly` ("un peu") / `strongly` ("beaucoup"). */
         nuance?: string;
     };
@@ -71,6 +80,16 @@ async function getRoom(q: string): Promise<Room | undefined> {
 }
 
 async function findDevices(req: DeviceRequest, verbIntent: VerbIntentType): Promise<Device[] | undefined | null> {
+    // The answer to "tu veux dire « X » ?" (`ai/pending.ts`): a device **name**,
+    // whatever its type — the question was about the object, not about a room.
+    if (req.slots?.deviceName) {
+        const byName = await bestHouseMatch(req.slots.deviceName);
+        if (byName) {
+            log('devices-actions', `answered with the device name ${req.slots.deviceName}`);
+            return [byName];
+        }
+    }
+
     if (req.slots?.deviceId) {
         const d = await cs.devices.findOne({ _id: req.slots.deviceId });
         if (d) {
@@ -231,9 +250,15 @@ async function changeDevice(
     const devices = await findDevices(req, verbIntent);
     if (devices?.length) {
         const delta = nuanceDelta(power, req.slots?.nuance);
+        // What we are about to overwrite, for a one-turn undo.
+        const before: { id: string; state?: DeviceState }[] = [];
         let ok = true;
         for (const device of devices) {
             if (!device._id) continue;
+            before.push({
+                id: device._id,
+                state: await getDeviceState(device._id),
+            });
             const state = await deviceMoveState(device, power, req, delta);
             ok = ok && !!(await changeDeviceState(device._id, state));
         }
@@ -242,6 +267,26 @@ async function changeDevice(
                 scopeOf(req),
                 devices[0]._id,
                 devices[0].name
+            );
+            // Optimistic + reversible: "non, pas ça" restores what was there.
+            const names = devices.map((d) => d.name).join(', ');
+            setUndo(
+                { user: req.user, sessionId: req.sessionId },
+                {
+                    label: names,
+                    reply: t('devices.undone', { name: names }),
+                    run: async () => {
+                        for (const entry of before) {
+                            const prev = entry.state;
+                            await changeDeviceState(entry.id, {
+                                power: prev?.power ?? 'off',
+                                ...(prev?.level != null
+                                    ? { level: prev.level }
+                                    : {}),
+                            });
+                        }
+                    },
+                }
             );
         }
         return ok;
@@ -278,10 +323,37 @@ function clampToField(value: number, field?: StatePropertySchema): number {
     return step ? Math.round(clamped / step) * step : Math.round(clamped);
 }
 
+/**
+ * How close a device name must be to be worth *offering*. Loose on purpose: this
+ * ranks "the closest of a bad lot" when the request was ambiguous, and the offer
+ * is a yes/no the user can refuse — a wrong guess costs one word.
+ */
+const PROPOSE_THRESHOLD = 0.6;
+
+/**
+ * The house device matching `text` best, whatever its type.
+ *
+ * Used to **offer** one candidate when a request was ambiguous, and to read the
+ * answer back. One candidate is enough by voice: the question is then closed
+ * ("tu veux dire « Lampe du bureau » ?") instead of a menu nobody can answer.
+ */
+async function bestHouseMatch(text?: string): Promise<Device | undefined> {
+    const needle = normalizeAndSplit(text ?? '').join(' ');
+    if (!needle) return undefined;
+
+    const all = await cs.devices.find({}).toArray();
+    const fuse = new Fuse(all, {
+        keys: ['name'],
+        threshold: PROPOSE_THRESHOLD,
+    });
+    return fuse.search(needle)[0]?.item as Device | undefined;
+}
+
 /** Devices targeted by a numeric-control (brightness/volume/temperature) request. */
 async function findControlTargets(
     req: DeviceRequest,
-    defaultType: string
+    defaultType: string,
+    intentName: string
 ): Promise<Device[] | string> {
     const effective: DeviceRequest = {
         ...req,
@@ -294,7 +366,7 @@ async function findControlTargets(
     const found = await findDevices(effective, 'onoff');
     const devices = found?.length ? found : await findByType(effective);
     if (!devices?.length) {
-        return "Je ne trouves pas l'appareil demandé.";
+        return t('devices.notFound');
     }
 
     if (req.slots?.plurial) {
@@ -305,10 +377,32 @@ async function findControlTargets(
         !req.slots?.room &&
         !req.slots?.predefinedRoom
     ) {
-        return `Plusieurs appareils correspondent. Précise la pièce, par exemple: ${devices
-            .slice(0, 3)
-            .map((d) => d.name)
-            .join(', ')}.`;
+        // One candidate: the best by confidence across the **whole house**, not the
+        // first three of the collection in database order. The question is closed
+        // ("tu veux dire « X » ?") and the answer fills `deviceName`, which
+        // `findDevices` resolves before anything else — the request used to ask for
+        // a *room* while offering *device names*.
+        const candidate = (await bestHouseMatch(req.freeText)) ?? devices[0];
+        setPending(
+            { user: req.user, sessionId: req.sessionId },
+            {
+                slot: 'deviceName',
+                intent: intentName,
+                slots: { ...(req.slots ?? {}) },
+                freeText: req.freeText,
+                options: [candidate.name],
+                reason: 'several devices match',
+            }
+        );
+        // Best effort: a logger that fails — or a stub that returns nothing, as in
+        // tests — must never break the turn.
+        void Promise.resolve(
+            log(
+                'nlu-context',
+                `pending: ${intentName} proposes "${candidate.name}" (${devices.length} candidates)`
+            )
+        ).catch(() => undefined);
+        return t('candidate.confirm', { name: candidate.name });
     }
     return [devices[0]];
 }
@@ -340,9 +434,10 @@ async function findByType(req: DeviceRequest): Promise<Device[]> {
 async function applyControl(
     req: DeviceRequest,
     defaultType: string,
-    resolve: (current: number | undefined) => number | undefined
+    resolve: (current: number | undefined) => number | undefined,
+    intentName: string
 ): Promise<boolean | string> {
-    const targets = await findControlTargets(req, defaultType);
+    const targets = await findControlTargets(req, defaultType, intentName);
     if (typeof targets === 'string') {
         return targets;
     }
@@ -471,37 +566,62 @@ export const tools: Tools = {
         exec: async (req: DeviceRequest) => {
             const value = Number(req.slots?.number);
             if (!req.slots?.number || Number.isNaN(value)) return false;
-            return applyControl(req, DeviceTypes.light, () => value);
+            return applyControl(req, DeviceTypes.light, () => value, 'setBrightness');
         },
     },
     brightnessUp: {
         exec: (req: DeviceRequest) =>
-            applyControl(req, DeviceTypes.light, (current) => (current ?? 50) + 10),
+            applyControl(
+                req,
+                DeviceTypes.light,
+                (current) => (current ?? 50) + 10,
+                'brightnessUp'
+            ),
     },
     brightnessDown: {
         exec: (req: DeviceRequest) =>
-            applyControl(req, DeviceTypes.light, (current) => (current ?? 50) - 10),
+            applyControl(
+                req,
+                DeviceTypes.light,
+                (current) => (current ?? 50) - 10,
+                'brightnessDown'
+            ),
     },
     setVolume: {
         exec: async (req: DeviceRequest) => {
             const value = Number(req.slots?.number);
             if (!req.slots?.number || Number.isNaN(value)) return false;
-            return applyControl(req, DeviceTypes.tv, () => value);
+            return applyControl(req, DeviceTypes.tv, () => value, 'setVolume');
         },
     },
     volumeUp: {
         exec: (req: DeviceRequest) =>
-            applyControl(req, DeviceTypes.tv, (current) => (current ?? 50) + 10),
+            applyControl(
+                req,
+                DeviceTypes.tv,
+                (current) => (current ?? 50) + 10,
+                'volumeUp'
+            ),
     },
     volumeDown: {
         exec: (req: DeviceRequest) =>
-            applyControl(req, DeviceTypes.tv, (current) => (current ?? 50) - 10),
+            applyControl(
+                req,
+                DeviceTypes.tv,
+                (current) => (current ?? 50) - 10,
+                'volumeDown'
+            ),
     },
     setTemperature: {
         exec: async (req: DeviceRequest) => {
             const value = Number(req.slots?.number);
             if (!req.slots?.number || Number.isNaN(value)) return false;
-            return applyControl(req, DeviceTypes.thermostat, () => value);
+            return applyControl(
+                req,
+                DeviceTypes.thermostat,
+                () => value,
+                'setTemperature'
+            );
         },
     },
     temperatureUp: {
@@ -509,7 +629,8 @@ export const tools: Tools = {
             applyControl(
                 req,
                 DeviceTypes.thermostat,
-                (current) => (current ?? 20) + 1
+                (current) => (current ?? 20) + 1,
+                'temperatureUp'
             ),
     },
     temperatureDown: {
@@ -517,7 +638,8 @@ export const tools: Tools = {
             applyControl(
                 req,
                 DeviceTypes.thermostat,
-                (current) => (current ?? 20) - 1
+                (current) => (current ?? 20) - 1,
+                'temperatureDown'
             ),
     },
 };

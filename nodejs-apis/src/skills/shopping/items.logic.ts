@@ -557,3 +557,30 @@ export function groupByCategory(
         items: (items ?? []).filter((i) => (i.category ?? 'autre') === category),
     })).filter((g) => g.items.length > 0);
 }
+
+/**
+ * Best item of a list matching a spoken name, by folded name: an exact match
+ * first, then a contains match either way, then the single remaining item when
+ * the name is too mangled to match (the same escape hatch the agent tool uses).
+ * Deterministic and dependency-free, so the tier-1 action needs no fuzzy lib.
+ */
+export function findItemByName(
+    items: ShoppingItem[],
+    name?: string | null
+): ShoppingItem | undefined {
+    const needle = foldName(name);
+    if (!needle) return undefined;
+
+    const list = items ?? [];
+    const exact = list.find((i) => foldName(i.name) === needle);
+    if (exact) return exact;
+
+    const partial = list.find((i) => {
+        const folded = foldName(i.name);
+        return folded.includes(needle) || needle.includes(folded);
+    });
+    if (partial) return partial;
+
+    const open = list.filter((i) => i.status === 'todo');
+    return open.length === 1 ? open[0] : undefined;
+}
