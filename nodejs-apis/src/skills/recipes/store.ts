@@ -9,6 +9,7 @@
  * folded title/ingredients are written here, at save time, so a search is a
  * string match instead of a scan of every recipe.
  */
+import Fuse from 'fuse.js';
 import { v4 as uuid } from 'uuid';
 import { cs } from '../../core/db';
 import { RecipeRecord, RecipeSource } from '../../types';
@@ -153,13 +154,84 @@ export async function savedSourceKeys(keys: string[]): Promise<string[]> {
 }
 
 /**
- * The best match of a spoken recipe name: exact fold first, then a prefix, then
- * a substring — the shortest title wins, so "poulet basquaise" prefers the
- * recipe actually called that over "Poulet basquaise au Cookeo".
+ * Fuse's own unit: a **distance**, 0 being the title itself. The two bands are
+ * measured, not guessed, over a real library (`poulet basquaise`, `pate a
+ * crepes`, `gratin dauphinois`, `poulet basquaise au cookeo`, `tarte aux
+ * pommes`):
+ *
+ *     "gratin dauphinoit"   0.135   a transcription slip   → act
+ *     "gratin dolfinois"    0.375   a mis-heard word       → offer
+ *     "cookeo"              0.447   a distinctive word     → offer
+ *     "ratatouille"         none    another dish           → nothing
+ *     "chocolat"            0.720   (at threshold 0.7)     → nothing
+ *
+ * Acting needs the match this close — a slip of the transcriber, not a dish.
  */
-export async function findRecipeByTitle(
+const ACT_DISTANCE = 0.2;
+
+/**
+ * The loosest distance worth *offering* a candidate for: the very threshold
+ * `tools/actions/impl/devices.ts` proposes device names with, because it is the
+ * same gesture (rank the closest of a bad lot, let the user refuse).
+ *
+ * It is also where the debris stops: at 0.7 "ratatouille" scores 0.73 and
+ * "chocolat" 0.72. No threshold both widens the useful band and keeps the junk
+ * out — which is why the two *long* needles a voice produces are answered by the
+ * deterministic tiers below, and never by a looser Fuse.
+ */
+export const PROPOSE_DISTANCE = 0.6;
+
+/** How a spoken name was matched, best tier first. */
+export type RecipeMatchKind =
+    | 'exact'
+    | 'prefix'
+    | 'substring'
+    | 'tokens'
+    | 'fuzzy';
+
+export interface RecipeMatch {
+    record: RecipeRecord;
+    /** Fuse's unit (0 = the title itself); every deterministic tier scores 0. */
+    distance: number;
+    kind: RecipeMatchKind;
+}
+
+/** The words of a folded title, as a set — order carries no meaning in a name. */
+function wordSet(folded: string): Set<string> {
+    return new Set(folded.split(/\s+/).filter(Boolean));
+}
+
+/** Is every word of `title` spoken in `needle`? ("basquaise de poulet" → yes.) */
+function spokenWordsCover(needleWords: Set<string>, title: string): boolean {
+    const titleWords = [...wordSet(title)];
+    return (
+        titleWords.length > 0 && titleWords.every((w) => needleWords.has(w))
+    );
+}
+
+/**
+ * The best match of a spoken recipe name, best tier first.
+ *
+ * The deterministic tiers come **first**, and they are what answers the two long
+ * needles a voice produces: a title the sentence *contains* ("la recette du
+ * gratin dauphinois de ma grand-mère", which the old one-way substring tier could
+ * not see) and a title whose words are all spoken in another order ("basquaise de
+ * poulet"). Measured, both sit beyond Fuse's useful band (0.80 and 0.65) — and
+ * widening the band is not an option (see the constants above) — so neither is
+ * left to a distance. The shortest title wins inside a tier, so "poulet
+ * basquaise" still prefers the recipe actually called that over "Poulet basquaise
+ * au Cookeo".
+ *
+ * Only a needle no tier explains reaches Fuse: a **transcription slip**, which is
+ * what a voice interface produces all day.
+ *
+ * The caller decides what a weak match is worth: `kind` and `distance` say how it
+ * was found, so an action can act on a deterministic tier and *offer* a fuzzy one
+ * instead of acting on the wrong dish (`isActable`).
+ */
+export async function matchRecipeByTitle(
     title: string
-): Promise<RecipeRecord | undefined> {
+): Promise<RecipeMatch | undefined> {
     const needle = foldName(title);
     if (!needle) return undefined;
 
@@ -170,16 +242,62 @@ export async function findRecipeByTitle(
         .toArray();
 
     const byTitle = (doc: RecipeRecord) => doc.titleFold ?? '';
-    const exact = docs.find((doc) => byTitle(doc) === needle);
-    if (exact) return exact;
+    const shortest = (pool: RecipeRecord[]) =>
+        pool.sort((a, b) => byTitle(a).length - byTitle(b).length)[0];
 
-    const candidates = docs.filter((doc) => {
-        const folded = byTitle(doc);
-        return folded.startsWith(needle) || folded.includes(needle);
+    const exact = docs.find((doc) => byTitle(doc) === needle);
+    if (exact) return { record: exact, distance: 0, kind: 'exact' };
+
+    const prefixed = docs.filter((doc) => byTitle(doc).startsWith(needle));
+    if (prefixed.length) {
+        return { record: shortest(prefixed), distance: 0, kind: 'prefix' };
+    }
+
+    // Both directions: "gratin" is inside "gratin dauphinois", and the spoken
+    // sentence "…du gratin dauphinois de ma grand-mère" *contains* the title.
+    const contained = docs.filter(
+        (doc) =>
+            byTitle(doc).includes(needle) || needle.includes(byTitle(doc))
+    );
+    if (contained.length) {
+        return { record: shortest(contained), distance: 0, kind: 'substring' };
+    }
+
+    // The same words in another order ("basquaise de poulet").
+    const needleWords = wordSet(needle);
+    const reordered = docs.filter((doc) =>
+        spokenWordsCover(needleWords, byTitle(doc))
+    );
+    if (reordered.length) {
+        return { record: shortest(reordered), distance: 0, kind: 'tokens' };
+    }
+
+    const fuse = new Fuse(docs, {
+        keys: ['titleFold'],
+        threshold: PROPOSE_DISTANCE,
+        includeScore: true,
     });
-    return candidates.sort(
-        (a, b) => byTitle(a).length - byTitle(b).length
-    )[0];
+    const best = fuse.search(needle)[0];
+    if (!best) return undefined;
+    return { record: best.item, distance: best.score ?? 1, kind: 'fuzzy' };
+}
+
+/**
+ * Is this match close enough to **act** on without asking?
+ *
+ * Everything deterministic is (the user said the dish). A fuzzy one only when it
+ * is a slip of the transcriber — because acting on the wrong dish opens a session,
+ * publishes a step and starts timers.
+ */
+export function isActable(match: RecipeMatch): boolean {
+    return match.kind !== 'fuzzy' || match.distance <= ACT_DISTANCE;
+}
+
+/** The stored recipe a spoken name means, whatever tier answered. */
+export async function findRecipeByTitle(
+    title: string
+): Promise<RecipeRecord | undefined> {
+    return (await matchRecipeByTitle(title))?.record;
 }
 
 export async function deleteRecipe(id: string): Promise<boolean> {

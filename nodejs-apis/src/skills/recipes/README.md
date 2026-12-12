@@ -48,6 +48,20 @@ the **same `Recipe`** (`types.ts`), so `components/RecipeBody` draws both.
 - A unit is kept only when a positive quantity backs it, and only from the
   household vocabulary (`sel`, `1 bouquet garni` → no unit). A parenthesised
   precision becomes `ingredient.note`.
+- **The spoken name** is matched in **tiers**, best first: the folded title
+  itself, then a prefix, then a substring **in either direction** (a voice says
+  too much: "la recette du gratin dauphinois de ma grand-mère"), then the same
+  words in another order ("basquaise de poulet") — and only then Fuse, because
+  none of the four is a typo and Fuse is the only one that is. Its two distances
+  are measured and documented in `store.ts`: **acting** needs ≤ 0.2 (a slip of
+  the transcriber, "gratin dauphinoit"), and up to **0.6** — the value
+  `tools/actions/impl/devices.ts` proposes device names with — the match is only
+  **offered** ("Tu veux dire « X » ?", the ordinary `pending` question), because
+  starting the wrong dish opens a session, publishes a step and starts timers.
+  Wider is *worse*, not better: at 0.7 "ratatouille" scores 0.73 and "chocolat"
+  0.72, so the two long needles are answered by a deterministic tier and never by
+  a looser Fuse. A voice search reads the **library before the site**, and still
+  never saves anything by itself.
 - **Rating**: the value and the number of reviews are stored. Ranking is
   `value` then `count`, and a card with **fewer than `MIN_RATED_COUNT` (5)
   reviews is not chosen** — a sponsored 5/5 on 2 avis is not a recipe to cook

@@ -165,10 +165,10 @@ static void handle_gesture(echo_screen_t panel, echo_gesture_kind_t kind)
     }
     switch (kind) {
     case ECHO_GESTURE_SWIPE_LEFT:
-        es_nav_post(ES_NAV_SWIPE, 1);
+        es_nav_post(ES_NAV_SWIPE, -1);
         break;
     case ECHO_GESTURE_SWIPE_RIGHT:
-        es_nav_post(ES_NAV_SWIPE, -1);
+        es_nav_post(ES_NAV_SWIPE, 1);
         break;
     default:
         ESP_LOGD(TAG, "gesture %d ignored: only swipe left/right navigates", (int)kind);

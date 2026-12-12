@@ -7,7 +7,8 @@ import {
     sessionKey,
     syncStep,
 } from '../../../echo/cook/session';
-import { findRecipeByTitle } from '../../../skills/recipes';
+import { setPending } from '../../../ai/pending';
+import { isActable, matchRecipeByTitle } from '../../../skills/recipes';
 import { newTimer } from '../../../skills/timers/service';
 
 jest.mock('../../../echo/identity', () => ({
@@ -17,9 +18,14 @@ jest.mock('../../../echo/identity', () => ({
 
 
 jest.mock('../../../skills/recipes', () => ({
-    findRecipeByTitle: jest.fn(),
+    isActable: jest.fn(),
+    matchRecipeByTitle: jest.fn(),
     getRecipe: jest.fn(),
     addRecipeToShopping: jest.fn(),
+}));
+
+jest.mock('../../../ai/pending', () => ({
+    setPending: jest.fn(),
 }));
 
 jest.mock('../../../skills/timers/service', () => ({
@@ -33,7 +39,9 @@ const MAC = 'aa:bb:cc:dd:ee:ff';
 const IP = '192.168.1.42';
 
 const settings = findEchoSettingsByIp as jest.Mock;
-const byTitle = findRecipeByTitle as jest.Mock;
+const byTitle = matchRecipeByTitle as jest.Mock;
+const actable = isActable as jest.Mock;
+const pending = setPending as jest.Mock;
 const timer = newTimer as jest.Mock;
 
 const RECORD = {
@@ -56,6 +64,9 @@ const RECORD = {
     },
 } as any;
 
+/** What the matcher returns for a title it recognises. */
+const MATCH = { record: RECORD, distance: 0, kind: 'exact' } as any;
+
 const run = (name: keyof typeof tools, req: any) =>
     (tools[name].exec as any)({ echoIp: IP, ...req });
 
@@ -63,7 +74,8 @@ beforeEach(() => {
     jest.clearAllMocks();
     resetCookForTest();
     settings.mockResolvedValue({ mac: MAC });
-    byTitle.mockResolvedValue(RECORD);
+    byTitle.mockResolvedValue(MATCH);
+    actable.mockReturnValue(true);
     timer.mockReturnValue({
         ok: true,
         timer: { durationMs: 600000, label: 'Oignons' },
@@ -84,6 +96,33 @@ describe('cook voice tools', () => {
         byTitle.mockResolvedValue(undefined);
         const answer = await run('startCooking', { slots: { text: 'gratin' } });
         expect(String(answer)).not.toBe('cook.unknownRecipe');
+    });
+
+    it('offers a close recipe instead of starting the wrong dish', async () => {
+        byTitle.mockResolvedValue({
+            record: RECORD,
+            distance: 0.375,
+            kind: 'fuzzy',
+        });
+        actable.mockReturnValue(false);
+
+        const answer = await run('startCooking', {
+            slots: { text: 'gratin dolfinois' },
+            user: 'alice',
+            sessionId: 's1',
+        });
+
+        // No session, no step published, no timer: a question, not a dish.
+        expect(getSession(MAC)).toBeUndefined();
+        expect(pending).toHaveBeenCalledWith(
+            { user: 'alice', sessionId: 's1' },
+            expect.objectContaining({
+                slot: 'text',
+                intent: 'startCooking',
+                options: ['Gratin dauphinois'],
+            })
+        );
+        expect(String(answer)).toContain('Gratin dauphinois');
     });
 
     it('turns a reported ingredient into a timer and the next step', async () => {
@@ -122,11 +161,40 @@ describe('cook voice tools', () => {
         expect(String(answer)).toContain('Faire revenir les oignons');
     });
 
-    it('reads the step on screen', async () => {
+    it('moves on when the cook asks what is next', async () => {
         openSession(MAC, RECORD, Date.now());
         const answer = await run('cookNext', {});
-        expect(String(answer)).toContain('1 sur 3');
-        expect(String(answer)).toContain('Eplucher les pommes de terre');
+
+        // "et ensuite ?" advances: reading the step that is already on screen
+        // back was the repeat the cook kept hearing.
+        expect(getSession(MAC)?.stepIndex).toBe(1);
+        expect(String(answer)).toContain('2 sur 3');
+        expect(String(answer)).toContain('Faire revenir les oignons');
+    });
+
+    it('reads one step, not the one after it', async () => {
+        // The cook's own scenario: 4 steps, step 1 done → step 2 is read, and
+        // step 3 — the preview written small on the screen — is never spoken.
+        const four = {
+            ...RECORD,
+            recipe: {
+                ...RECORD.recipe,
+                steps: [
+                    'Eplucher les pommes de terre.',
+                    'Faire revenir les oignons 10 minutes.',
+                    'Ajouter la creme fraiche.',
+                    'Enfourner 30 minutes.',
+                ],
+            },
+        };
+        byTitle.mockResolvedValue({ record: four, distance: 0, kind: 'exact' });
+        await run('startCooking', { slots: { text: 'gratin' } });
+
+        const answer = await run('cookProgress', { freeText: "c'est fait" });
+
+        expect(String(answer)).toContain('Faire revenir les oignons');
+        expect(String(answer)).not.toContain('Ajouter la creme fraiche');
+        expect(String(answer)).not.toContain('Enfourner');
     });
 
     it('finishes the dish, publishes the recap and remembers the total', async () => {
@@ -153,6 +221,6 @@ describe('cook voice tools', () => {
         const answer = await run('cookNext', {});
 
         expect(settings).not.toHaveBeenCalled();
-        expect(String(answer)).toContain('Eplucher les pommes de terre');
+        expect(String(answer)).toContain('Faire revenir les oignons');
     });
 });

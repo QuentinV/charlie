@@ -267,11 +267,13 @@ export function buildIntentTable(contexts?: string[]): IntentEntry[] {
  */
 function extractIntent(text: string, table: IntentEntry[]): ScoredMatch | undefined {
     let best: ScoredMatch | undefined;
+    const hasContext = table.some((entry) => entry.scoped);
 
     for (const entry of table) {
         for (const trigger of entry.config.starts) {
             const res = matchScore(text, trigger);
             if (!res) continue;
+            if (hasContext && !entry.scoped && res.score < 1) continue;
 
             const triggerLength = canonicalize(trigger).split(/\s+/).length;
             if (best) {

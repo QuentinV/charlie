@@ -23,6 +23,7 @@ static const char *TAG = "es_aux";
 
 LV_FONT_DECLARE(echo_font_16);
 LV_FONT_DECLARE(echo_font_20);
+LV_FONT_DECLARE(echo_font_24);
 LV_FONT_DECLARE(echo_font_56);
 
 static bool      s_built;
@@ -111,10 +112,12 @@ static void build(lv_display_t *disp)
     lv_obj_set_style_pad_row(list, 4, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
 
+    /* The ingredient lines are 1.5x the old 16 px (24 px) so they read from a
+     * step back in the kitchen; the list scrolls when they overrun the panel. */
     for (int i = 0; i < ES_ING_MAX; i++) {
         lv_obj_t *line = lv_label_create(list);
         lv_label_set_text(line, "");
-        lv_obj_set_style_text_font(line, &echo_font_16, 0);
+        lv_obj_set_style_text_font(line, &echo_font_24, 0);
         lv_obj_set_style_text_color(line, lv_color_hex(ES_COL_TEXT), 0);
         lv_obj_set_width(line, LV_PCT(100));
         lv_label_set_long_mode(line, LV_LABEL_LONG_MODE_WRAP);
@@ -122,7 +125,7 @@ static void build(lv_display_t *disp)
     }
     s_ing_empty = lv_label_create(list);
     lv_label_set_text(s_ing_empty, "Aucun ingredient.");
-    lv_obj_set_style_text_font(s_ing_empty, &echo_font_16, 0);
+    lv_obj_set_style_text_font(s_ing_empty, &echo_font_24, 0);
     lv_obj_set_style_text_color(s_ing_empty, lv_color_hex(ES_COL_MUTED), 0);
     lv_obj_set_width(s_ing_empty, LV_PCT(100));
 

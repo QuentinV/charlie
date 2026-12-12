@@ -11,8 +11,9 @@ import { setPending } from '../../../ai/pending';
 import { Tools } from '../../../types';
 import {
     addRecipeToShopping,
-    findRecipeByTitle,
+    isActable,
     importRecipe,
+    matchRecipeByTitle,
     searchRecipes,
     spokenRecipeQuery,
 } from '../../../skills/recipes';
@@ -50,34 +51,88 @@ function askWhichRecipe(req: RecipeRequest, intent: string): string {
 /** Number of candidates the voice reads (short and comparable). */
 const SPOKEN_CANDIDATES = 3;
 
+/**
+ * The recipe the household already has, when the spoken name means one.
+ *
+ * Read **before** the site: a saved recipe is the one they can see on screen, and
+ * Marmiton may rank it far down (or not at all). A weak match is not one — asking
+ * is the caller's job, not this helper's.
+ */
+async function libraryRecipe(query: string) {
+    const match = await matchRecipeByTitle(query);
+    return match && isActable(match) ? match.record : undefined;
+}
+
+/**
+ * Offer a near-miss instead of acting on it — the device-name gesture, reused:
+ * the next utterance answers "Tu veux dire « X » ?" and the exact tier then hits.
+ */
+function offerRecipe(
+    req: RecipeRequest,
+    intent: string,
+    title: string
+): string {
+    setPending(
+        { user: req?.user, sessionId: req?.sessionId },
+        {
+            slot: 'text',
+            intent,
+            options: [title],
+            reason: 'a close recipe',
+        }
+    );
+    return t('candidate.confirm', { name: title });
+}
+
 export const tools: Tools = {
     searchRecipe: {
         exec: async (req: RecipeRequest) => {
             const query = queryOf(req);
             if (!query) return false;
 
+            const stored = await libraryRecipe(query);
+
             try {
                 const candidates = await searchRecipes(query, {
                     limit: SPOKEN_CANDIDATES,
                 });
-                if (!candidates.length) return t('recipes.none', { query });
+                if (!candidates.length) {
+                    return stored
+                        ? t('recipes.libraryOnly', {
+                              title: stored.recipe.title,
+                          })
+                        : t('recipes.none', { query });
+                }
 
                 const best = candidates[0];
-                return t('recipes.found', {
-                    count: candidates.length,
-                    title: best.title,
-                    rating: best.rating
-                        ? t('recipes.rating', {
-                              value: String(best.rating.value).replace(
-                                  '.',
-                                  ','
-                              ),
-                              count: best.rating.count,
-                          })
-                        : '',
-                });
+                return (
+                    (stored
+                        ? t('recipes.inLibrary', {
+                              title: stored.recipe.title,
+                          }) + ' '
+                        : '') +
+                    t('recipes.found', {
+                        count: candidates.length,
+                        title: best.title,
+                        rating: best.rating
+                            ? t('recipes.rating', {
+                                  value: String(best.rating.value).replace(
+                                      '.',
+                                      ','
+                                  ),
+                                  count: best.rating.count,
+                              })
+                            : '',
+                    })
+                );
             } catch {
-                // The site being unreachable is not a failed command: say it.
+                // The site being unreachable is not a failed command: say it —
+                // unless the library already had the answer.
+                if (stored) {
+                    return t('recipes.libraryOnly', {
+                        title: stored.recipe.title,
+                    });
+                }
                 return t('recipes.unreachable');
             }
         },
@@ -121,7 +176,20 @@ export const tools: Tools = {
             const query = queryOf(req);
             if (!query) return askWhichRecipe(req, 'addRecipeIngredients');
 
-            let record = await findRecipeByTitle(query);
+            const match = await matchRecipeByTitle(query);
+
+            // A near-miss must never silently fetch **another** recipe: the old
+            // fallback imported whatever the site ranked first, i.e. a different
+            // dish's ingredients onto the household list.
+            if (match && !isActable(match)) {
+                return offerRecipe(
+                    req,
+                    'addRecipeIngredients',
+                    match.record.recipe.title
+                );
+            }
+
+            let record = match?.record;
             if (!record) {
                 // The ingredients of a recipe that was only *searched*: fetch it
                 // (same ranking, candidate #0) rather than refuse a recipe the user

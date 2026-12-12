@@ -564,18 +564,49 @@ contexts:
                     - on passe a la suite
                     - on passe a l etape
                     - suivant
+                    - termine
                 slots:
                     - text
 
-            # "et ensuite ?", "on fait quoi maintenant ?", "ou on en est ?"
+            # "et ensuite ?", "c est quoi l etape d apres ?", "la suite" — asking what
+            # comes next **moves on** and reads the new step: the cook is standing on
+            # a step they already heard, and reading it back is the repeat they kept
+            # hearing.
+            #
+            # How a trigger matches, measured (`matchScore`, THRESHOLD = 0.75): the
+            # **first N words** of the utterance (N = the trigger's own length) are
+            # compared fuzzily and everything after them is free text. Two
+            # consequences: a trigger only ever matches what people say when it **is**
+            # the utterance's prefix, and a *short* trigger is a strong competitor
+            # because the rest of the sentence costs it nothing. That is how
+            # `whoAreYou`'s "c est qui" (3 words) scored 0.769 on "c est quoi …" and
+            # answered every "c'est quoi …" question — a dish being cooked or not —
+            # while "c est quoi apres" never matched "c est quoi **l etape** d apres"
+            # (it is not that utterance's prefix). A prefix that *is* the utterance
+            # scores 1.0 and wins outright; the generic vocabulary is still never
+            # tightened to fix a steal.
             cookNext:
                 starts:
                     - et ensuite
                     - on fait quoi
+                    # Logged live: "on continue de cuisiner" — the tail ("de
+                    # cuisiner") is free text, so the trigger is the head only.
+                    - on continue
                     - c est quoi la suite
+                    - c est quoi ensuite
+                    - c est quoi apres
+                    - c est quoi l etape
+                    - c est quoi la prochaine etape
                     - ou on en est
                     - quelle etape
+                    - quelle est l etape
+                    - quelle est la prochaine etape
                     - prochaine etape
+                    - l etape d apres
+                    - l etape suivante
+                    - la suite
+                    - la suivante
+                    - passe a l etape suivante
 
             # "j'ai fini", "c'est termine"
             cookFinish:

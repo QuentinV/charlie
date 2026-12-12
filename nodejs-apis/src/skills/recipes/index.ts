@@ -30,7 +30,9 @@ import {
     findRecipeByScanId,
     findRecipeByTitle,
     getRecipe,
+    isActable,
     listRecipes,
+    matchRecipeByTitle,
     recipeSourceKey,
     savedSourceKeys,
     upsertRecipe,
@@ -40,11 +42,14 @@ export {
     findRecipeByScanId,
     findRecipeByTitle,
     getRecipe,
+    isActable,
     listRecipes,
+    matchRecipeByTitle,
     searchMarmiton,
 };
 export { spokenRecipeQuery };
 export type { RecipeCandidate, RecipeSort };
+export type { RecipeMatch, RecipeMatchKind } from './store';
 export type { RecipeDraft } from './draft';
 
 /** Follow-ups the UI and the agent offer on a stored recipe. */

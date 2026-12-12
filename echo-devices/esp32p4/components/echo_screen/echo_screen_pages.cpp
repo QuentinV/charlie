@@ -525,7 +525,7 @@ static void build_shopping(lv_obj_t *body)
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_width(list, LV_PCT(100));
     lv_obj_set_style_flex_grow(list, 1, 0);
-    lv_obj_set_style_pad_row(list, 10, 0);
+    lv_obj_set_style_pad_row(list, 5, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
 
     for (int i = 0; i < ES_SHOP_MAX; i++) {
@@ -537,13 +537,17 @@ static void build_shopping(lv_obj_t *body)
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_style_bg_color(row, lv_color_hex(ES_COL_SURFACE), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(row, 14, 0);
-        lv_obj_set_style_pad_all(row, 16, 0);
+        lv_obj_set_style_radius(row, 10, 0);
+        /* Compact rows: the ~56 px card was mostly a 16 px pad around a 24 px
+         * line, so halving both (4 px vertical pad, a 16 px name) halves the
+         * row to ~28 px. Horizontal padding stays roomy. */
+        lv_obj_set_style_pad_hor(row, 14, 0);
+        lv_obj_set_style_pad_ver(row, 4, 0);
         lv_obj_set_style_pad_column(row, 12, 0);
         lv_obj_set_scrollable(row, false);
 
         s_sh_dot[i] = es_dot(row, ES_COL_ACCENT);
-        s_sh_name[i] = es_label(row, "", &echo_font_20, ES_COL_TEXT);
+        s_sh_name[i] = es_label(row, "", &echo_font_16, ES_COL_TEXT);
         lv_obj_set_style_flex_grow(s_sh_name[i], 1, 0);
         lv_label_set_long_mode(s_sh_name[i], LV_LABEL_LONG_WRAP);
         s_sh_qty[i] = es_label(row, "", &echo_font_16, ES_COL_MUTED);

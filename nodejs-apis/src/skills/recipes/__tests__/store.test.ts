@@ -93,7 +93,9 @@ import {
     deleteRecipe,
     findRecipeByTitle,
     getRecipe,
+    isActable,
     listRecipes,
+    matchRecipeByTitle,
     recipeSourceKey,
     savedSourceKeys,
     upsertRecipe,
@@ -224,6 +226,82 @@ describe('the library', () => {
         );
         expect(await findRecipeByTitle('ratatouille')).toBeUndefined();
         expect(await findRecipeByTitle('  ')).toBeUndefined();
+    });
+
+    test('a title the sentence contains is found (a voice says too much)', async () => {
+        await upsertRecipe(
+            input('marmiton:3', 'Gratin dauphinois', ['pomme de terre'], 3000)
+        );
+
+        // The needle is *longer* than the title: the old substring tier only
+        // looked one way (`title.includes(needle)`), so a spoken sentence that
+        // wrapped the title found nothing at all.
+        expect(
+            (
+                await findRecipeByTitle(
+                    'la recette du gratin dauphinois de ma grand mere'
+                )
+            )!.sourceKey
+        ).toBe('marmiton:3');
+        expect(
+            (await findRecipeByTitle('le gratin dauphinois de ma mere'))!
+                .sourceKey
+        ).toBe('marmiton:3');
+    });
+
+    test('the words of a title, in any order, are that title', async () => {
+        // Measured at Fuse distance 0.65 — beyond its useful band — so this is a
+        // deterministic tier, not a fuzzy one.
+        expect((await findRecipeByTitle('basquaise de poulet'))!.sourceKey).toBe(
+            'marmiton:1'
+        );
+    });
+
+    test('a transcription slip is found; a mis-heard word is only offered', async () => {
+        await upsertRecipe(
+            input('marmiton:3', 'Gratin dauphinois', ['pomme de terre'], 3000)
+        );
+
+        // A one-letter slip is found — and the plural fold often catches it
+        // deterministically ("dauphinois" folds to "dauphinoi", so the needle
+        // *contains* the title), which is the best outcome there is: no question.
+        const slip = await matchRecipeByTitle('gratin dauphinoit');
+        expect(slip!.record.sourceKey).toBe('marmiton:3');
+        expect(isActable(slip!)).toBe(true);
+
+        // A mis-heard word reaches Fuse (0.375): offered, never acted on.
+        const heard = await matchRecipeByTitle('gratin dolfinois');
+        expect(heard!.record.sourceKey).toBe('marmiton:3');
+        expect(heard!.kind).toBe('fuzzy');
+        expect(isActable(heard!)).toBe(false);
+
+        // Another dish is not a candidate at all (measured: no hit at 0.6).
+        expect(await matchRecipeByTitle('ratatouille')).toBeUndefined();
+        expect(await matchRecipeByTitle('chocolat')).toBeUndefined();
+    });
+
+    test('the two bands, from the measurements', () => {
+        const fuzzy = (distance: number) =>
+            isActable({ record: {} as any, distance, kind: 'fuzzy' });
+
+        // A slip of the transcriber: act. A mis-heard word: ask.
+        expect(fuzzy(0.135)).toBe(true);
+        expect(fuzzy(0.375)).toBe(false);
+
+        // Every deterministic tier acts, whatever its distance (they all score 0).
+        expect(
+            isActable({ record: {} as any, distance: 0, kind: 'substring' })
+        ).toBe(true);
+    });
+
+    test('a deterministic match is always actable', async () => {
+        const exact = await matchRecipeByTitle('Poulet basquaise');
+        expect(exact!.kind).toBe('exact');
+        expect(isActable(exact!)).toBe(true);
+
+        const partial = await matchRecipeByTitle('basquaise');
+        expect(partial!.kind).toBe('substring');
+        expect(isActable(partial!)).toBe(true);
     });
 
     test('deleting removes the record', async () => {
