@@ -16,6 +16,7 @@
  * Pure: no I/O, no clock, no model. Throwing is the caller's mistake (the route
  * answers 400), never a half recipe.
  */
+import { parseDataUrl, toDataUrl } from '../../ai/image';
 import { Recipe, RecipeEstimatedFor, RecipeIngredient } from '../../types';
 import { estimatedForOf, recipeUnitLabel } from './recipe';
 
@@ -32,6 +33,25 @@ const MAX_NOTE = 200;
 const MAX_STEP = 2000;
 const MAX_PEOPLE = 1000;
 const MAX_QUANTITY = 100000;
+
+/**
+ * The household's own photo of a recipe, and the format it may be in.
+ *
+ * The tab resizes in the browser (≈40–60 kB) and posts a `data:` URL. The cap is
+ * generous enough for a client that resizes badly and small enough that a
+ * document stays a document: the library is read whole
+ * (`GET /api/recipes?limit=50`), so a photo must never become the payload's size.
+ */
+export const MAX_RECIPE_IMAGE_BYTES = 300 * 1024;
+
+/**
+ * Only raster formats, and only the three every browser draws.
+ *
+ * `ai/image.ts#parseDataUrl` decodes any `data:` URL; the closed set lives here,
+ * because an SVG is not a photo — it is the one image format a browser executes,
+ * and this mime is served back as the `Content-Type` of `…/:id/image`.
+ */
+const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
 
 /**
  * What a client may send: the `Recipe` shape, every field optional — the tab
@@ -173,4 +193,47 @@ export function normalizeRecipeDraft(draft: unknown): Recipe {
         ingredients,
         steps,
     };
+}
+
+/**
+ * The household's photo of a recipe, or the instruction to change it.
+ *
+ * Three states, and the difference is what makes an edit safe:
+ *
+ *   * `undefined` — the field was not sent: **keep** whatever is stored (the tab
+ *     only sends it when the photo was touched, so editing a title never carries
+ *     a picture with it);
+ *   * `null` (or an empty string) — **remove** it: the record goes back to having
+ *     no photo of its own, and an imported one shows its page's picture again
+ *     (`imageUrl`, which an edit never destroys);
+ *   * a `data:` URL — **replace** it.
+ *
+ * What comes back is the canonical data URL of the bytes, not the string a
+ * client typed, and the format and the size are enforced here rather than in the
+ * route: this is the only way a photo enters a document.
+ */
+export function normalizeRecipeImage(
+    value: unknown
+): string | null | undefined {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    if (typeof value !== 'string') {
+        throw new Error('the recipe photo must be a data URL');
+    }
+
+    const parsed = parseDataUrl(value.trim());
+    if (!parsed || !IMAGE_MIMES.includes(parsed.mime)) {
+        throw new Error(
+            'the recipe photo must be a JPEG, PNG or WebP data URL'
+        );
+    }
+    if (parsed.bytes.length > MAX_RECIPE_IMAGE_BYTES) {
+        throw new Error(
+            `the recipe photo is too big (${Math.round(
+                parsed.bytes.length / 1024
+            )} kB, ${MAX_RECIPE_IMAGE_BYTES / 1024} kB max)`
+        );
+    }
+
+    return toDataUrl(parsed.mime, parsed.bytes);
 }

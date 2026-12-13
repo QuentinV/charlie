@@ -1,0 +1,854 @@
+# Intent matching: a trigger is compared with the START of the utterance.
+#
+# Two levels:
+#
+#   intents:                      always available.
+#   contexts.<name>.intents:      only while the skill owning <name> is active
+#                                 (resolved per turn by skills/index.ts).
+#
+# A context narrows what *extra* phrases mean; it never disables a global
+# intent, so "allume la lumière" keeps working while a recipe is on screen.
+# `slots:` and `synonyms:` below are shared by both levels.
+
+# The phrases that close an utterance **after** the object, for the intents that
+# put something on the shopping list ("ajoute du lait **à la liste de courses**").
+# One anchor rather than the same ten phrases on two intents.
+destinations: &destinations
+    - a la liste de courses
+    - a ma liste de courses
+    - dans la liste de courses
+    - sur la liste de courses
+    - a la liste
+    - a ma liste
+    - dans la liste
+    - sur la liste
+    - aux courses
+    - de courses
+
+intents:
+    greet:
+        starts:
+            - bonsoir
+            - bonjour
+            - salut
+            - coucou
+            - hello
+            - hey
+            - yo
+            - hé
+
+    pauseDevice:
+        starts:
+            - mets en pause
+            - pause
+            - arrête tout
+            - arrête
+            - stop
+            - laisse tomber
+            - oublie
+            - non c'est bon
+            - ça suffit
+            - stoppe
+        slots:
+            - plurial
+            - deviceType
+            - text
+
+    openDevice:
+        starts:
+            - ouvre
+            - remonte
+            - relève
+        slots:
+            - plurial
+            - nuance
+            - deviceType
+            - predefinedRoom
+            - room
+
+    closeDevice:
+        starts:
+            - ferme
+            - descends
+            - abaisse
+        slots:
+            - plurial
+            - nuance
+            - deviceType
+            - predefinedRoom
+            - room
+
+    turnOnDevice:
+        starts:
+            - allume
+            - mets en marche
+            - active
+        slots:
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    turnOffDevice:
+        starts:
+            - étein
+            - coupe
+            - désactive
+        slots:
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    # "mets la clim à 22", "règle la température à 20", "chauffe à 23"
+    setTemperature:
+        starts:
+            - mets la clim
+            - mets le thermostat
+            - mets la temperature
+            - mets la temp
+            - regle la clim
+            - règle la clim
+            - regle la temperature
+            - règle la temperature
+            - regle le thermostat
+            - chauffe a
+            - chauffe à
+            - passe la clim
+            - temperature
+        slots:
+            - number
+            - deviceType
+            - predefinedRoom
+            - room
+
+    playMusic:
+        starts:
+            - joue la musique
+        slots:
+            - text
+
+    wait:
+        starts:
+            - attend
+            - attends
+            - attendre
+        slots:
+            - number
+            - timeUnit
+
+    # --- Timers (a live reminder: answered at once, spoken when it rings) ---
+    # "mets un minuteur de 10 minutes", "rappelle-moi dans 5 minutes pour les
+    # pâtes". `wait` above stays the blocking delay of automation action nodes.
+    setTimer:
+        starts:
+            - ajoute une alarme
+            - ajoute un minuteur
+            - mets un minuteur
+            - met un minuteur
+            - mets le minuteur
+            - mets moi un minuteur
+            - mes un minuteur
+            - lance un minuteur
+            - cree un minuteur
+            - creer un minuteur
+            - minuteur de
+            - minuteur dans
+            - rappelle moi dans
+            - previens moi dans
+            - previent moi dans
+            - compte
+        slots:
+            - number
+            - timeUnit
+            - text
+
+    # "annule le minuteur des pâtes", "arrête le minuteur"
+    cancelTimer:
+        starts:
+            - annule le minuteur
+            - annule mon minuteur
+            - annule les minuteurs
+            - annule mes minuteurs
+            - arrete le minuteur
+            - arrete mon minuteur
+            - arrete les minuteurs
+            - supprime le minuteur
+            - supprime mon minuteur
+            - efface le minuteur
+            - stop le minuteur
+        slots:
+            - text
+
+    # "quels minuteurs", "il reste combien de temps"
+    askTimers:
+        starts:
+            - quels minuteurs
+            - quelles minuteurs
+            - quels sont les minuteurs
+            - liste mes minuteurs
+            - liste les minuteurs
+            - mes minuteurs
+            - temps restant
+            - il reste combien de temps
+            - combien de temps il reste
+            - ou en est mon minuteur
+            - ou en sont mes minuteurs
+
+    askTime:
+        starts:
+            - quelle heure
+            - il est quelle heure
+            - c est quelle heure
+            - quelle heure il est
+
+    askDate:
+        starts:
+            - quel jour
+            - quelle date
+            - on est quel jour
+            - c est quel jour
+
+    askWeather:
+        starts:
+            - quel temps
+            - quelle temperature
+            - il fait quel temps
+            - meteo
+            - il fait beau
+            - il fait mauvais
+
+    howAreYou:
+        starts:
+            - comment tu vas
+            - comment ca va
+            - tu vas bien
+            - ca va
+            - tu vas comment
+
+    whoAreYou:
+        starts:
+            - qui es tu
+            - tu es qui
+            - c est qui
+            - c est quoi charlie
+            - tu es charlie
+            - comment tu t appelles
+
+    whoAmI:
+        starts:
+            - qui suis je
+            - qui suis-je
+            - tu sais qui je suis
+            - tu me reconnais
+
+    configureProfile:
+        starts:
+            - configure mon profil
+            - configurer mon profil
+            - enregistre ma voix
+            - enregistrer ma voix
+            - enregistre mon profil
+            - enregistrer mon profil
+            - cree mon profil
+            - creer mon profil
+            - ajoute mon profil
+
+    deviceStateQuery:
+        starts:
+            - est ce que
+        slots:
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - state
+            - room
+
+    setBrightness:
+        starts:
+            - mets la luminosite
+            - met la luminosite
+            - mets la lumiere a
+            - met la lumiere a
+            - passe la luminosite a
+        slots:
+            - number
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    brightnessUp:
+        starts:
+            - augmente la luminosite
+            - augmente le luminaire
+            - monte la luminosite
+        slots:
+            - number
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    brightnessDown:
+        starts:
+            - baisse la luminosite
+            - reduis la luminosite
+            - diminue la luminosite
+            - baisse le luminaire
+        slots:
+            - number
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    volumeUp:
+        starts:
+            - augmente le volume
+            - augmente le son
+            - monte le volume
+            - remonte le volume
+            - volume plus haut
+        slots:
+            - number
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    volumeDown:
+        starts:
+            - baisse le volume
+            - baisse le son
+            - reduis le volume
+            - diminue le volume
+            - volume plus bas
+        slots:
+            - number
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    setVolume:
+        starts:
+            - mets le volume a
+            - met le volume a
+            - mets le son a
+            - met le son a
+        slots:
+            - number
+            - plurial
+            - deviceType
+            - predefinedRoom
+            - room
+
+    # --- Shopping list (raw requests are structured in the background) ---
+    # "ajoute du lait à ma liste de courses", "ajoute des pommes et du pain"
+    #
+    # `ends:` = the phrases that close the utterance **after** the object. They are
+    # stripped from the end of the `text` slot, so the destination belongs to the
+    # command and not to the item ("lait", never "lait a liste"). Declared **here**
+    # rather than as a global table, so an intent whose object legitimately ends
+    # with those words keeps them — and never in `prepared()`: the "liste de
+    # courses" trigger of `askShoppingList` sits at the end of its own phrase.
+    addShoppingItem:
+        starts:
+            - ajoute du
+            - ajoute de la
+            - ajoute de l
+            - ajoute des
+            - ajoute un
+            - ajoute une
+            - ajoute a la liste
+            - ajoute dans la liste
+            - ajoute a ma liste
+            - ajoute sur la liste
+            - rajoute du
+            - rajoute des
+            - rajoute a la liste
+            - mets sur la liste
+            - mets dans la liste
+        ends: *destinations
+        slots:
+            - text
+
+    # "qu'est-ce qu'il y a dans la liste de courses ?"
+    askShoppingList:
+        starts:
+            - liste de courses
+            - qu est ce qu il y a dans la liste de courses
+            - il y a quoi dans la liste de courses
+            - lis moi la liste de courses
+            - montre moi la liste de courses
+            - contenu de la liste de courses
+            - dans ma liste de courses
+
+    # --- Scanned documents (the photo comes from the Scan tab; the voice reads
+    # the result — see vision/modules/) ---
+    # "lis le dernier document", "qu'est-ce que j'ai scanné ?"
+    readLastScan:
+        starts:
+            - lis le dernier document
+            - lis le dernier scan
+            - lis moi le dernier document
+            - dernier document scanne
+            - dernier scan
+            - qu est ce que j ai scanne
+            - document que j ai scanne
+            - montre moi le dernier document
+
+    # "ajoute la recette à mes recettes" — the ingredients reach the shopping list
+    # from the recipe itself (see skills/recipes/).
+    saveScanToRecipes:
+        starts:
+            - ajoute la recette a mes recettes
+            - ajoute la recette dans mes recettes
+            - mets la recette dans mes recettes
+            - enregistre la recette
+            - enregistre la derniere recette
+            - sauvegarde la recette
+            - garde la recette
+            - ajoute le document a mes recettes
+
+    # --- Recipes (a household library, filled from Marmiton or the Scan tab) ---
+    # "cherche une recette de poulet basquaise" — never saves anything by voice.
+    searchRecipe:
+        starts:
+            - cherche une recette
+            - cherche moi une recette
+            - cherche des recettes
+            - cherche moi des recettes
+            - je cherche une recette
+            - je cherche des recettes
+            - trouve une recette
+            - trouve moi une recette
+            - trouve des recettes
+            - trouve moi des recettes
+            - je veux une recette
+            - une recette de
+        slots:
+            - text
+
+    # "ajoute les ingrédients de la recette au poulet basquaise" — the phrase names
+    # its recipe, so it is **self-sufficient and stays global**: from an echo, with
+    # no prior search and no tab open, it is the only way in.
+    # The elliptical forms ("ajoute ses ingrédients", "…aux courses") lean on the
+    # conversation instead: `fromFocus` takes the recipe from the context (the
+    # `recipes` one publishes it) and the action **asks which recipe** when there is
+    # none — it never imports whatever a leftover query happens to rank first.
+    addRecipeIngredients:
+        starts:
+            - ajoute les ingredients de la recette
+            - mets les ingredients de la recette
+            - ajoute les ingredients de
+            - mets les ingredients de
+            - ajoute les ingredients du
+            - mets les ingredients du
+            - ajoute les ingredients aux courses
+            - mets les ingredients aux courses
+            - ajoute les ingredients a la liste
+            - mets les ingredients a la liste
+            - ajoute les ingredients
+            - ajoute ses ingredients
+            - mets ses ingredients
+        ends: *destinations
+        slots:
+            - key: text
+              fromFocus: recipe
+
+    # --- Cooking the dish (the library above is about finding/saving recipes) ---
+    # "cuisine le gratin dauphinois", "je commence la recette" — asking to cook is
+    # a command, so it stays global. The phrases that only make sense *while*
+    # cooking ("j'ai ajouté les oignons", "et ensuite ?") live in
+    # `contexts.cooking` below.
+    startCooking:
+        starts:
+            - cuisine le
+            - cuisine la
+            - cuisine les
+            - cuisine une
+            - je cuisine
+            - on cuisine
+            - commence la recette
+            - commencer la recette
+            - lance la recette
+            - demarre la recette
+        slots:
+            - text
+
+    thanks:
+        starts:
+            - merci
+            - merci beaucoup
+            - merci bien
+            - thanks
+            - thank you
+
+    goodbye:
+        starts:
+            - au revoir
+            - bonne nuit
+            - a plus
+            - a bientot
+            - bye
+            - ciao
+
+    confirm:
+        starts:
+            - oui
+            - d accord
+            - ok
+            - vas y
+            - parfait
+            - exactement
+
+    deny:
+        starts:
+            - non
+            - non merci
+            - non pas
+            - je ne veux pas
+
+    # "non, pas ça" right after an action: take it back (one-turn undo). Only
+    # fires when a reversible action is pending — otherwise the word keeps its
+    # ordinary meaning (see `ai/undo.ts`).
+    undo:
+        starts:
+            - annule ça
+            - annule ca
+            - non pas ca
+            - pas ca
+            - finalement non
+            - remets comme avant
+            - remets tout comme avant
+            - je me suis trompe
+
+    remember:
+        starts:
+            - retiens que
+            - souviens toi que
+            - rappelle toi que
+            - note que
+
+    forgetMemory:
+        starts:
+            - efface ma memoire
+            - vide ma memoire
+            - oublie tout ce que tu sais
+            - oublie tout ce que je t ai dit
+
+# Context-scoped intents: matchable only while the skill that owns the context
+# is active for the turn (`SkillContext.resolve()` in skills/index.ts). Keeping
+# them here is what stops "suivant" or "c'est fait" from meaning "advance the
+# recipe" when nobody is cooking.
+contexts:
+    cooking:
+        intents:
+            # "j'ai ajoute les oignons", "c'est fait", "etape suivante" — the
+            # cook narrates progress: remember it, start the step's timer and
+            # move the two panels on.
+            cookProgress:
+                starts:
+                    - j ai ajoute
+                    - j ai mis
+                    - j ai verse
+                    - j ai coupe
+                    - j ai melange
+                    - j ai termine
+                    - c est fait
+                    - c est bon
+                    - etape suivante
+                    - etape d apres
+                    - on passe a la suite
+                    - on passe a l etape
+                    - suivant
+                    - termine
+                slots:
+                    - text
+
+            # "et ensuite ?", "c est quoi l etape d apres ?", "la suite" — asking what
+            # comes next **moves on** and reads the new step: the cook is standing on
+            # a step they already heard, and reading it back is the repeat they kept
+            # hearing.
+            #
+            # How a trigger matches, measured (`matchScore`, THRESHOLD = 0.75): the
+            # **first N words** of the utterance (N = the trigger's own length) are
+            # compared fuzzily and everything after them is free text. Two
+            # consequences: a trigger only ever matches what people say when it **is**
+            # the utterance's prefix, and a *short* trigger is a strong competitor
+            # because the rest of the sentence costs it nothing. That is how
+            # `whoAreYou`'s "c est qui" (3 words) scored 0.769 on "c est quoi …" and
+            # answered every "c'est quoi …" question — a dish being cooked or not —
+            # while "c est quoi apres" never matched "c est quoi **l etape** d apres"
+            # (it is not that utterance's prefix). A prefix that *is* the utterance
+            # scores 1.0 and wins outright; the generic vocabulary is still never
+            # tightened to fix a steal.
+            cookNext:
+                starts:
+                    - et ensuite
+                    - on fait quoi
+                    # Logged live: "on continue de cuisiner" — the tail ("de
+                    # cuisiner") is free text, so the trigger is the head only.
+                    - on continue
+                    - c est quoi la suite
+                    - c est quoi ensuite
+                    - c est quoi apres
+                    - c est quoi l etape
+                    - c est quoi la prochaine etape
+                    - ou on en est
+                    - quelle etape
+                    - quelle est l etape
+                    - quelle est la prochaine etape
+                    - prochaine etape
+                    - l etape d apres
+                    - l etape suivante
+                    - la suite
+                    - la suivante
+                    - passe a l etape suivante
+
+            # "j'ai fini", "c'est termine"
+            cookFinish:
+                starts:
+                    - j ai fini
+                    - c est termine
+                    - c est fini
+                    - on a fini
+                    - recette terminee
+                    - termine la recette
+                    - fin de la recette
+
+    # Recipes: the elliptical follow-ups of a recipe the conversation is about.
+    # "sauvegarde la", "ajoute la" — active only while the focus workspace is
+    # `recipes` (a previous search set it, see `WORKSPACE_BY_INTENT`). The trigger
+    # is the verb; `fromFocus` supplies the recipe it left out, which this context
+    # publishes as its query (the announced candidate is reproducible from it —
+    # same ranking — so nothing has to be remembered anywhere else).
+    #
+    # **Inside this workspace the save verbs target the recipe you are looking
+    # at**; outside it they keep their scan meaning (`saveScanToRecipes`). The
+    # scoped trigger wins an exact tie, and that override is what a context is for.
+    #
+    # The ingredient verbs do **not** live here: "ajoute les ingrédients de la
+    # recette au poulet basquaise" names its recipe, and "ajoute ses ingrédients"
+    # simply takes the recipe from this context — both are global intents with a
+    # `fromFocus` slot (see the global `addRecipeIngredients`).
+    recipes:
+        workspace: recipes
+        intents:
+            saveRecipe:
+                starts:
+                    - sauvegarde la
+                    - sauvegarde la recette
+                    - enregistre la
+                    - enregistre la recette
+                    - enregistre cette recette
+                    - garde la
+                    - garde la recette
+                    # "ajoute la" is the **recipe** — the house asked for it, not for
+                    # its ingredients; those are named ("les ingrédients aux courses",
+                    # a global intent). Guessing would put a recipe's worth of
+                    # groceries on the shopping list unasked.
+                    - ajoute la
+                    - ajoute la recette
+                    - ajoute cette recette
+                    - ajoute la recette a mes recettes
+                    - mets la recette dans mes recettes
+                slots:
+                    - key: text
+                      fromFocus: recipe
+
+    # Shopping: the elliptical commands of a list the conversation is about.
+    # "coche le lait", "vide" — active only while the focus workspace is
+    # `shopping` (set by a previous shopping turn, see `WORKSPACE_BY_INTENT`).
+    # A **one-word trigger is the verb**: it carries the context by itself, and
+    # `fromFocus` supplies the object it left out ("coche" alone).
+    shopping:
+        workspace: shopping
+        intents:
+            takeShoppingItem:
+                starts:
+                    - coche
+                    - raye
+                    - prends
+                    - j ai pris
+                slots:
+                    - key: text
+                      fromFocus: text
+            clearList:
+                starts:
+                    - vide
+                    - efface
+
+    # Devices: **no scoped intent of its own**. The carry-over ("et le salon
+    # aussi") is one frame in `flow.ts` (`continuationTarget` +
+    # `carryOverCandidates`), shared by every workspace. It used to live here as
+    # `repeatLast` — a copy of the same grammar per workspace, which is why it
+    # worked for devices and silently failed for the shopping list ("et aussi du
+    # chocolat" never resolved). See `ai/nlu/README.md`.
+    devices:
+        workspace: devices
+        intents: {}
+
+slots:
+    plurial:
+        type: 'synonym'
+        filterFillingsWords: false
+        keys:
+            - plurial
+
+    nuance:
+        type: 'synonym'
+        filterFillingsWords: false
+        keys:
+            - slightly
+            - strongly
+
+    deviceType:
+        type: 'synonym'
+        keys:
+            - light
+            - shutter
+            - heater
+            - thermostat
+            - ac
+            - speaker
+            - tv
+            - switch
+
+    predefinedRoom:
+        type: 'synonym'
+        keys:
+            - house
+
+    room:
+        type: 'string'
+
+    timeUnit:
+        type: 'synonym'
+        keys:
+            - hour
+            - min
+            - sec
+
+    number:
+        type: 'number'
+
+    state:
+        type: 'synonym'
+        keys:
+            - state
+
+    text:
+        type: 'string'
+        filterFillingsWords: true
+
+synonyms:
+    plurial:
+        - toutes
+        - tout
+        - tous
+        - les
+        - des
+
+    slightly:
+        - un peu
+        - un petit peu
+        - un tout petit peu
+
+    strongly:
+        - beaucoup
+
+    house:
+        - maison
+    light:
+        - lumière
+        - luminosité
+        - luminaire
+        - lampe
+        - ampoule
+        - plafonier
+        - spot led
+        - spot
+        - bandeau led
+        - strip led
+        - ruban led
+        - led strip
+        - nanoleaf
+        - nanoleafs
+        - neon
+        - guirlande
+    shutter:
+        - volet
+        - store
+        - rideau
+    thermostat:
+        - chauffage
+        - radiateur
+        - termostat
+        - thermostate
+        - clim
+        - climatiseur
+        - climatisation
+        - ventilo
+        - ventillateur
+    speaker:
+        - haut parleur
+        - home cinéma
+        - barre de son
+        - speaker
+        - enceinte
+        - soundbar
+    tv:
+        - televiseur
+        - télévision
+        - télé
+        - tv
+    switch:
+        - multiprise
+        - multi prise
+        - prise
+        - interrupteur
+        - switch
+    hour:
+        - heures
+        - heure
+        - h
+    min:
+        - minutes
+        - minute
+        - min
+    sec:
+        - secondes
+        - seconde
+        - sec
+        - s
+    state:
+        - est allumée
+        - est allumé
+        - sont allumées
+        - sont allumés
+        - est ouverte
+        - est ouvert
+        - sont ouvertes
+        - sont ouverts
+        - est fermée
+        - est fermé
+        - sont fermées
+        - sont fermés
+        - est éteinte
+        - est éteint
+        - sont éteints
+        - est en marche
+        - est arrêté
+        - est arrêtée
+        - sont arrêtés
+        - allumée
+        - allumé
+        - ouverte
+        - ouvert
+        - fermée
+        - fermé
+        - éteinte
+        - éteint

@@ -58,6 +58,12 @@ jest.mock('../../../core/db', () => {
             const existing = state.recipes.find((doc) => matches(doc, query));
             if (existing) {
                 Object.assign(existing, patch?.$set ?? {});
+                // A cleared photo is removed with `$unset`, which a real Mongo
+                // applies by deleting the field: mirror that here, or the stub
+                // would keep a photo the store asked to drop.
+                Object.keys(patch?.$unset ?? {}).forEach((key) => {
+                    delete existing[key];
+                });
                 return { matchedCount: 1, modifiedCount: 1 };
             }
             if (options?.upsert) {
@@ -87,7 +93,9 @@ import {
     deleteRecipe,
     findRecipeByTitle,
     getRecipe,
+    isActable,
     listRecipes,
+    matchRecipeByTitle,
     recipeSourceKey,
     savedSourceKeys,
     upsertRecipe,
@@ -220,10 +228,134 @@ describe('the library', () => {
         expect(await findRecipeByTitle('  ')).toBeUndefined();
     });
 
+    test('a title the sentence contains is found (a voice says too much)', async () => {
+        await upsertRecipe(
+            input('marmiton:3', 'Gratin dauphinois', ['pomme de terre'], 3000)
+        );
+
+        // The needle is *longer* than the title: the old substring tier only
+        // looked one way (`title.includes(needle)`), so a spoken sentence that
+        // wrapped the title found nothing at all.
+        expect(
+            (
+                await findRecipeByTitle(
+                    'la recette du gratin dauphinois de ma grand mere'
+                )
+            )!.sourceKey
+        ).toBe('marmiton:3');
+        expect(
+            (await findRecipeByTitle('le gratin dauphinois de ma mere'))!
+                .sourceKey
+        ).toBe('marmiton:3');
+    });
+
+    test('the words of a title, in any order, are that title', async () => {
+        // Measured at Fuse distance 0.65 — beyond its useful band — so this is a
+        // deterministic tier, not a fuzzy one.
+        expect((await findRecipeByTitle('basquaise de poulet'))!.sourceKey).toBe(
+            'marmiton:1'
+        );
+    });
+
+    test('a transcription slip is found; a mis-heard word is only offered', async () => {
+        await upsertRecipe(
+            input('marmiton:3', 'Gratin dauphinois', ['pomme de terre'], 3000)
+        );
+
+        // A one-letter slip is found — and the plural fold often catches it
+        // deterministically ("dauphinois" folds to "dauphinoi", so the needle
+        // *contains* the title), which is the best outcome there is: no question.
+        const slip = await matchRecipeByTitle('gratin dauphinoit');
+        expect(slip!.record.sourceKey).toBe('marmiton:3');
+        expect(isActable(slip!)).toBe(true);
+
+        // A mis-heard word reaches Fuse (0.375): offered, never acted on.
+        const heard = await matchRecipeByTitle('gratin dolfinois');
+        expect(heard!.record.sourceKey).toBe('marmiton:3');
+        expect(heard!.kind).toBe('fuzzy');
+        expect(isActable(heard!)).toBe(false);
+
+        // Another dish is not a candidate at all (measured: no hit at 0.6).
+        expect(await matchRecipeByTitle('ratatouille')).toBeUndefined();
+        expect(await matchRecipeByTitle('chocolat')).toBeUndefined();
+    });
+
+    test('the two bands, from the measurements', () => {
+        const fuzzy = (distance: number) =>
+            isActable({ record: {} as any, distance, kind: 'fuzzy' });
+
+        // A slip of the transcriber: act. A mis-heard word: ask.
+        expect(fuzzy(0.135)).toBe(true);
+        expect(fuzzy(0.375)).toBe(false);
+
+        // Every deterministic tier acts, whatever its distance (they all score 0).
+        expect(
+            isActable({ record: {} as any, distance: 0, kind: 'substring' })
+        ).toBe(true);
+    });
+
+    test('a deterministic match is always actable', async () => {
+        const exact = await matchRecipeByTitle('Poulet basquaise');
+        expect(exact!.kind).toBe('exact');
+        expect(isActable(exact!)).toBe(true);
+
+        const partial = await matchRecipeByTitle('basquaise');
+        expect(partial!.kind).toBe('substring');
+        expect(isActable(partial!)).toBe(true);
+    });
+
     test('deleting removes the record', async () => {
         const id = db.__state.recipes[0]._id;
         expect(await deleteRecipe(id)).toBe(true);
         expect(await getRecipe(id)).toBeUndefined();
         expect(await deleteRecipe(id)).toBe(false);
+    });
+});
+
+/**
+ * The household's own photo is the one field of a record a caller may **remove**,
+ * and the store is where "remove" happens: `$set` cannot delete a field, and a
+ * `null` left behind would be a photo no route can serve (`publicRecipe` reads it
+ * as "there is one").
+ */
+describe('the household photo', () => {
+    const photo = 'data:image/jpeg;base64,cGhvdG8=';
+
+    test('a save replaces it, and a save that does not mention it keeps it', async () => {
+        const record = await upsertRecipe({
+            ...input('manual:1', 'Crêpes'),
+            imageData: photo,
+        });
+        expect(record.imageData).toBe(photo);
+
+        // The tab only sends the field when the photo was touched: editing the
+        // title alone must not drop the picture.
+        const edited = await upsertRecipe(input('manual:1', 'Crêpes fines'));
+        expect(edited.imageData).toBe(photo);
+        expect((await getRecipe(record._id))!.imageData).toBe(photo);
+    });
+
+    test('null removes it, and the field is gone from the document', async () => {
+        const record = await upsertRecipe({
+            ...input('manual:1', 'Crêpes'),
+            imageData: photo,
+        });
+
+        const cleared = await upsertRecipe({
+            ...input('manual:1', 'Crêpes'),
+            imageData: null,
+        });
+
+        expect(cleared.imageData).toBeUndefined();
+        expect('imageData' in cleared).toBe(false);
+        expect('imageData' in (await getRecipe(record._id))!).toBe(false);
+    });
+
+    test('a record created without one has none, and clearing is idempotent', async () => {
+        const record = await upsertRecipe(input('manual:1', 'Crêpes'));
+        expect(record.imageData).toBeUndefined();
+
+        await upsertRecipe({ ...input('manual:1', 'Crêpes'), imageData: null });
+        expect('imageData' in (await getRecipe(record._id))!).toBe(false);
     });
 });

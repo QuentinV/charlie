@@ -175,6 +175,19 @@ export function setActiveDevice(
     });
 }
 
+/**
+ * The current focus of a scope, read synchronously from the in-memory map.
+ *
+ * This is the cheap accessor the turn pipeline (and the skill contexts) use:
+ * no profile load, no database. `getMemory()` stays the async one.
+ */
+export function peekContext(
+    scope: MemoryScope
+): ConversationContext | undefined {
+    const key = contextKey(scope);
+    return key ? contexts.get(key) : undefined;
+}
+
 export function clearContext(scope: MemoryScope): void {
     const key = contextKey(scope);
     if (key) contexts.delete(key);

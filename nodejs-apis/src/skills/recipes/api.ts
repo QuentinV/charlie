@@ -7,6 +7,8 @@
  *
  * Like every household document these routes stay behind the auth gate.
  */
+import { parseDataUrl } from '../../ai/image';
+import { defaultApiPath } from '../../swagger';
 import { RecipeRecord, RestApis } from '../../types';
 import {
     RECIPE_ACTIONS,
@@ -21,12 +23,24 @@ import {
 } from './index';
 import { RecipeSort } from './parse';
 
-/** Public shape of a recipe: `id` instead of `_id`, plus its follow-ups. */
+/**
+ * Public shape of a recipe: `id` instead of `_id`, plus its follow-ups.
+ *
+ * The household's own photo is **stripped** here and answered as a route:
+ * `GET /api/recipes?limit=50` is read whole whenever the tab opens, and fifty
+ * base64 pictures would be megabytes per open. So a client gets two fields, each
+ * with one meaning — `imageUrl` stays the **page's** picture (a URL any `<img>`
+ * can take) and `photoUrl` is the household's, present only when there is one,
+ * which is exactly the order a UI shows them in: `photoUrl ?? imageUrl`.
+ */
 export function publicRecipe(record: RecipeRecord) {
-    const { _id, ...rest } = record;
+    const { _id, imageData, ...rest } = record;
     return {
         id: _id,
         ...rest,
+        ...(imageData
+            ? { photoUrl: `${defaultApiPath}recipes/${_id}/image` }
+            : {}),
         actions: RECIPE_ACTIONS.map((action) => action.id),
     };
 }
@@ -76,7 +90,14 @@ const routes: RestApis = {
                 try {
                     const record = await createManualRecipe(
                         body?.recipe ?? body,
-                        userNameOf(user, body)
+                        {
+                            user: userNameOf(user, body),
+                            // The photo rides in the envelope, beside `recipe`:
+                            // `imageData` absent keeps nothing (a new record has
+                            // no photo yet), `null` writes none, a data URL sets
+                            // it. Never inside the `Recipe` shape.
+                            image: body?.imageData,
+                        }
                     );
                     res.json({ recipe: publicRecipe(record) });
                 } catch (e) {
@@ -89,7 +110,7 @@ const routes: RestApis = {
                 }
             },
             description:
-                'Write a recipe into the library: {recipe: {title, estimatedFor, prepTimeS, cookTimeS, ingredients, steps}}',
+                'Write a recipe into the library: {recipe: {title, estimatedFor, prepTimeS, cookTimeS, ingredients, steps}, imageData?}',
         },
     },
     'recipes/search': {
@@ -180,7 +201,13 @@ const routes: RestApis = {
                     const record = await updateRecipe(
                         params.id,
                         body?.recipe ?? body,
-                        userNameOf(user, body)
+                        {
+                            user: userNameOf(user, body),
+                            // Absent = the tab did not touch the photo (keep the
+                            // stored one), `null` = it was removed, a data URL =
+                            // it was replaced.
+                            image: body?.imageData,
+                        }
                     );
                     if (!record) {
                         // An id nothing stored is the one distinction a client
@@ -197,13 +224,31 @@ const routes: RestApis = {
                 }
             },
             description:
-                'Replace the payload of a saved recipe (provenance, rating and createdAt are kept)',
+                'Replace the payload of a saved recipe (provenance, rating and createdAt are kept; `imageData` absent keeps the household photo, null removes it)',
         },
         delete: {
             handler: async ({ params }) => ({
                 removed: await removeRecipe(params.id),
             }),
             description: 'Remove a recipe from the library',
+        },
+    },
+    'recipes/:id/image': {
+        get: {
+            fullHandler: async ({ params }, res: any) => {
+                const record = await getRecipe(params.id);
+                const photo = record?.imageData
+                    ? parseDataUrl(record.imageData)
+                    : undefined;
+                if (!photo) {
+                    res.status(404).json({ message: 'image not found' });
+                    return;
+                }
+                res.setHeader('Content-Type', photo.mime);
+                res.send(photo.bytes);
+            },
+            description:
+                'The household’s own photo of a recipe (404 when it has none)',
         },
     },
     'recipes/:id/actions/:action': {

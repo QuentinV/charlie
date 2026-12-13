@@ -18,7 +18,7 @@
  * this: no registry, no label, no announcement.
  */
 
-/** Seconds per unit of the NLU `timeUnit` slot (`ai/nlu/intents.yml`). */
+/** Seconds per unit of the NLU `timeUnit` slot. */
 export const UNIT_SECONDS: { [unit: string]: number } = {
     hour: 3600,
     min: 60,

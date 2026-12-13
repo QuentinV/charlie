@@ -301,41 +301,35 @@ describe('auth gate', () => {
         expect(res.statusCode).toBe(401);
     });
 
-    it('keeps the device screen routes public, without opening publishing', () => {
+    it('no longer whitelists the device cook routes (LAN trust covers them)', () => {
         const id = 'aa-bb-cc-dd-ee-ff';
 
-        // What echo_screen_fetch.cpp calls (firmware, no token possible).
-        expect(isPublicRoute('GET', `/api/echo/${id}/ui/rev`)).toBe(true);
-        expect(isPublicRoute('GET', `/api/echo/${id}/ui`)).toBe(true);
-        // The variable batch is posted (`{paths:[…]}`): a `?p=…&p=…` query
-        // string overflows the request line for a full batch. GET stays
-        // accepted for manual calls and older firmware.
-        expect(isPublicRoute('GET', `/api/echo/${id}/ui/vars`)).toBe(true);
-        expect(isPublicRoute('POST', `/api/echo/${id}/ui/vars`)).toBe(true);
-        expect(isPublicRoute('POST', `/api/echo/${id}/ui/actions`)).toBe(true);
-        // Trailing slash is normalised by the gate.
-        expect(isPublicRoute('GET', `/api/echo/${id}/ui/rev/`)).toBe(true);
+        // The cook start/timer taps used to be public; they are now reached by
+        // LAN devices through the auth.trustLan bypass, not the public list.
+        expect(isPublicRoute('POST', `/api/cook/${id}/open`)).toBe(false);
+        expect(isPublicRoute('POST', `/api/cook/${id}/timer`)).toBe(false);
+        expect(isPublicRoute('POST', `/api/cook/${id}/finish`)).toBe(false);
+        expect(isPublicRoute('POST', `/api/cook/${id}/step`)).toBe(false);
+        expect(isPublicRoute('POST', `/api/cook/${id}/note`)).toBe(false);
+        expect(isPublicRoute('GET', `/api/cook/${id}`)).toBe(false);
+        expect(isPublicRoute('DELETE', `/api/cook/${id}`)).toBe(false);
 
-        // Writing a UI, or anything on another device, still needs a token.
-        expect(isPublicRoute('PUT', `/api/echo/${id}/ui`)).toBe(false);
-        expect(isPublicRoute('PUT', `/api/echo/${id}/ui/html`)).toBe(false);
-        expect(isPublicRoute('POST', `/api/echo/${id}/ui/rollback`)).toBe(false);
-        // Only `/ui/vars` accepts a POST body: the poll routes stay GET.
-        expect(isPublicRoute('POST', `/api/echo/${id}/ui/rev`)).toBe(false);
-        expect(isPublicRoute('DELETE', `/api/echo/${id}/ui`)).toBe(false);
+        // The echo screen routes stay closed too.
+        expect(isPublicRoute('POST', `/api/echo/${id}/ui/actions`)).toBe(false);
+        expect(isPublicRoute('GET', `/api/echo/${id}/ui/rev`)).toBe(false);
+        expect(isPublicRoute('GET', `/api/echo/${id}/ui`)).toBe(false);
         expect(isPublicRoute('POST', `/api/echo/${id}/versions`)).toBe(false);
-        // The device routes are the /api ones: no bare alias exists.
-        expect(isPublicRoute('GET', `/echo/${id}/ui/rev`)).toBe(false);
     });
 
-    it('lets a device through the gate while protection is on', async () => {
+    it('lets a LAN device through the gate while protection is on', async () => {
         (settings as any).auth = { enabled: true };
         const next = jest.fn();
         await authGate(
             {
-                method: 'GET',
-                path: '/api/echo/aa-bb-cc-dd-ee-ff/ui/rev',
+                method: 'POST',
+                path: '/api/cook/aa-bb-cc-dd-ee-ff/timer',
                 headers: { 'x-echo-mac': 'aa:bb:cc:dd:ee:ff' },
+                socket: { remoteAddress: '192.168.1.5' },
             },
             mockRes(),
             next
@@ -343,13 +337,125 @@ describe('auth gate', () => {
         expect(next).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps login, status, setup and device OTA public', () => {
+    it('lets the local network through while protection is on', async () => {
+        (settings as any).auth = { enabled: true };
+        const next = jest.fn();
+        await authGate(
+            {
+                method: 'GET',
+                path: '/api/devices',
+                headers: {},
+                socket: { remoteAddress: '192.168.1.5' },
+            },
+            mockRes(),
+            next
+        );
+        expect(next).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets IPv6-mapped and loopback addresses through', async () => {
+        (settings as any).auth = { enabled: true };
+        for (const addr of ['::ffff:10.0.0.9', '127.0.0.1', '::1']) {
+            const next = jest.fn();
+            await authGate(
+                {
+                    method: 'GET',
+                    path: '/api/devices',
+                    headers: {},
+                    socket: { remoteAddress: addr },
+                },
+                mockRes(),
+                next
+            );
+            expect(next).toHaveBeenCalledTimes(1);
+        }
+    });
+
+    it('still rejects a public address without a token', async () => {
+        (settings as any).auth = { enabled: true };
+        const next = jest.fn();
+        const res = mockRes();
+        await authGate(
+            {
+                method: 'GET',
+                path: '/api/devices',
+                headers: {},
+                socket: { remoteAddress: '8.8.8.8' },
+            },
+            res,
+            next
+        );
+        expect(next).not.toHaveBeenCalled();
+        expect(res.statusCode).toBe(401);
+    });
+
+    it('honors auth.trustLan=false for the local network', async () => {
+        (settings as any).auth = { enabled: true, trustLan: false };
+        const next = jest.fn();
+        const res = mockRes();
+        await authGate(
+            {
+                method: 'GET',
+                path: '/api/devices',
+                headers: {},
+                socket: { remoteAddress: '192.168.1.5' },
+            },
+            res,
+            next
+        );
+        expect(next).not.toHaveBeenCalled();
+        expect(res.statusCode).toBe(401);
+    });
+
+    it('does not attach a principal to a token-less LAN client', async () => {
+        // The bypass covers the data surface only: the account/token routes
+        // call requirePrincipal() and still reject a client with no user.
+        (settings as any).auth = { enabled: true };
+        const req: any = {
+            method: 'GET',
+            path: '/api/auth/tokens',
+            headers: {},
+            socket: { remoteAddress: '192.168.1.5' },
+        };
+        const next = jest.fn();
+        await authGate(req, mockRes(), next);
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(req.user).toBeUndefined();
+    });
+
+    it('attaches the principal for a signed-in LAN client', async () => {
+        (settings as any).auth = { enabled: true };
+        const { raw, record } = await createTokenRecord({
+            kind: 'session',
+            name: 'Web UI',
+            user: 'quentin',
+        });
+        const req: any = {
+            method: 'GET',
+            path: '/api/auth/tokens',
+            headers: { authorization: `Bearer ${raw}` },
+            socket: { remoteAddress: '192.168.1.5' },
+        };
+        const next = jest.fn();
+        await authGate(req, mockRes(), next);
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(req.user).toMatchObject({
+            user: 'quentin',
+            tokenId: record._id,
+            name: 'Web UI',
+            kind: 'session',
+        });
+    });
+
+    it('keeps login, status, setup and docs public (device OTA is gated)', () => {
         expect(isPublicRoute('POST', '/api/auth/login')).toBe(true);
         expect(isPublicRoute('GET', '/api/auth/status')).toBe(true);
         expect(isPublicRoute('POST', '/api/auth/setup')).toBe(true);
+        // The OTA firmware download is no longer public; LAN devices use the
+        // auth.trustLan bypass instead.
         expect(
             isPublicRoute('GET', '/api/echo/echo-zero/latest/firmware.bin')
-        ).toBe(true);
+        ).toBe(false);
         expect(isPublicRoute('GET', '/api-docs/')).toBe(true);
         expect(isPublicRoute('OPTIONS', '/api/devices')).toBe(true);
         expect(isPublicRoute('GET', '/api/devices')).toBe(false);

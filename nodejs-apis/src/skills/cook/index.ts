@@ -4,7 +4,7 @@
  * Three pieces live here:
  *
  *   * `cookApis`   — the REST surface (`skills/cook/api.ts`);
- *   * `steps`      — the pure helpers the template and the voice tools share
+ *   * `steps`      — the pure helpers the screens and the voice tools share
  *                    (`skills/cook/steps.ts`);
  *   * `cookingContext` — the NLU context that makes "j'ai ajouté les oignons"
  *                    mean "advance the recipe" *only while a dish is in
@@ -17,7 +17,7 @@ import { renderSessionContext, sessionForEcho } from '../../echo/cook';
 import { SkillContext } from '../../types';
 
 /**
- * Context `cooking` of `ai/nlu/intents.yml`.
+ * Context `cooking`
  *
  * Active as soon as the device that is speaking has a cooking session. It adds
  * the progress/next/finish intents to the router and tells the model which

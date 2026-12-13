@@ -7,10 +7,9 @@
  * four tools also let a recipe be started by name ("cuisine le gratin").
  *
  * The screen is republished after every change, so the two panels follow the
- * conversation (`echo/cook/publish.ts`).
+ * conversation (`echo/cook/session.ts`, which the C++ screen renders).
  */
 import { Tools } from '../../../types';
-import { publishCookUi } from '../../../echo/cook/publish';
 import {
     addNote,
     addTimerNote,
@@ -21,7 +20,8 @@ import {
     CookSession,
     syncStep,
 } from '../../../echo/cook';
-import { findRecipeByTitle } from '../../../skills/recipes';
+import { setPending } from '../../../ai/pending';
+import { isActable, matchRecipeByTitle } from '../../../skills/recipes';
 import { foldSentence, matchIngredient, primaryDurationMs } from '../../../skills/cook/steps';
 import { newTimer } from '../../../skills/timers/service';
 import { formatDuration } from '../../../skills/timers/service.logic';
@@ -48,17 +48,38 @@ function saidText(req: CookRequest): string {
     return String(req?.slots?.text ?? req?.freeText ?? '').trim();
 }
 
-/** The step on screen, with a preview of the next one. */
+/**
+ * The current step, read out **on its own**: one step, one sentence.
+ *
+ * The next step is on the screen, written small — that is where a preview
+ * belongs. Read out as well it doubled the answer and announced a step the cook
+ * is not on yet ("Étape 3 … Ensuite : Étape 4").
+ */
 function speakStep(session: CookSession): string {
     const index = session.stepIndex + 1;
     const total = session.steps.length;
     const step = session.steps[session.stepIndex] ?? '';
-    const next = session.steps[session.stepIndex + 1];
     return say(
-        next
-            ? t('cook.step', { index, total, step, next })
+        index < total
+            ? t('cook.step', { index, total, step })
             : t('cook.lastStep', { index, total, step })
     );
+}
+
+/**
+ * Move on and read the step that follows — the one path "j'ai ajouté les
+ * oignons" and "c'est quoi ensuite ?" share.
+ *
+ * The difference between the two is what the *caller* does around it: only a
+ * completed step starts its timer (`cookProgress`). What both must never do is
+ * read the step that is already on screen: "et ensuite ?" answering with the
+ * current step again was the repeat the cook kept hearing.
+ */
+function goToNextStep(session: CookSession): string {
+    if (session.stepIndex < session.steps.length - 1) {
+        syncStep(session.key, session.stepIndex + 1);
+    }
+    return speakStep(session);
 }
 
 /**
@@ -93,14 +114,34 @@ export const tools: Tools = {
             const query = saidText(req);
             if (!query) return false;
 
-            const record = await findRecipeByTitle(query);
-            if (!record) return t('cook.unknownRecipe', { query });
+            const match = await matchRecipeByTitle(query);
+            if (!match) return t('cook.unknownRecipe', { query });
+
+            // A weak match is a **question**, never a dish: starting the wrong
+            // recipe opens a session, publishes a step and starts timers. The
+            // answer fills `text` and the exact tier then hits — the same gesture
+            // as an ambiguous device name.
+            if (!isActable(match)) {
+                setPending(
+                    { user: req?.user, sessionId: req?.sessionId },
+                    {
+                        slot: 'text',
+                        intent: 'startCooking',
+                        options: [match.record.recipe.title],
+                        reason: 'a close recipe',
+                    }
+                );
+                return t('candidate.confirm', {
+                    name: match.record.recipe.title,
+                });
+            }
+
+            const record = match.record;
 
             const key = await resolveSessionKey(req?.echoIp);
             const session = openSession(key, record, Date.now(), req?.echoIp);
             if (!session) return t('cook.noDevice');
 
-            await publishCookUi(session.key);
             return say(
                 session.steps.length
                     ? t('cook.started', {
@@ -141,22 +182,23 @@ export const tools: Tools = {
             const label = ingredient || `etape ${session.stepIndex + 1}`;
             const timer = startStepTimer(session, label, req?.echoIp);
 
-            if (session.stepIndex < session.steps.length - 1) {
-                syncStep(session.key, session.stepIndex + 1);
-            }
-            await publishCookUi(session.key);
-
-            const next = speakStep(session);
-            return timer ? say(t('cook.withTimer', { duration: timer, label })) + ' ' + next : next;
+            const spoken = goToNextStep(session);
+            return timer ? say(t('cook.withTimer', { duration: timer, label })) + ' ' + spoken : spoken;
         },
     },
 
-    /** "et ensuite ?", "on fait quoi maintenant" — read the current step. */
+    /**
+     * "c'est quoi ensuite ?", "suivant", "la suite" — **move on** and read it.
+     *
+     * Asking what comes next advances, exactly like narrating a step does: the
+     * cook is standing on a step they have already heard, and reading it back is
+     * the one thing the answer must not do. No timer: nothing was completed.
+     */
     cookNext: {
         exec: async (req: CookRequest) => {
             const session = await sessionForEcho(req?.echoIp);
             if (!session) return t('cook.noSession');
-            return speakStep(session);
+            return goToNextStep(session);
         },
     },
 
@@ -168,7 +210,6 @@ export const tools: Tools = {
 
             const finished = finishSession(session.key);
             const totalMs = (finished?.finishedAt ?? Date.now()) - session.startedAt;
-            await publishCookUi(session.key);
             return say(
                 t('cook.finished', {
                     title: session.title,

@@ -47,6 +47,9 @@ typedef enum {
     ECHO_EVT_OTA_REQUESTED,    /*!< Server asked to update. echo_ota owns the flash. No data. */
     /* Screen bundles — appended so existing ids keep their values. */
     ECHO_EVT_UI_RELOAD,        /*!< Charlie published a new bundle revision. No data.    */
+    /* Kitchen timers — appended so existing ids keep their values. */
+    ECHO_EVT_TIMERS,           /*!< Server pushed the live timers. payload: echo_timers_t. */
+    ECHO_EVT_HA_DISPLAYS,      /*!< Server pushed a dashboard. payload: echo_ha_displays_t. */
     ECHO_EVT_MAX
 } echo_event_id_t;
 
@@ -200,6 +203,71 @@ typedef struct {
     char          widget[48];  /*!< Widget id, empty when the page fired it.   */
     char          action[64];  /*!< Action verb as written in the bundle.      */
 } echo_ui_action_evt_t;
+
+/** Most timers a single push carries (the panel shows a handful of cards). */
+#define ECHO_TIMERS_MAX       6
+/** Longest timer label carried in an ECHO_EVT_TIMERS payload, NUL included. */
+#define ECHO_TIMER_LABEL_MAX  24
+
+/** One timer in an ECHO_EVT_TIMERS payload. */
+typedef struct {
+    bool     live;         /*!< True = counting down; false = a finished ring. */
+    char     label[ECHO_TIMER_LABEL_MAX]; /*!< Free label ("pates"); "" if none. */
+    uint32_t remaining_ms; /*!< Live only: milliseconds left on the countdown. */
+    uint32_t duration_ms;  /*!< Total delay the timer was set for.             */
+} echo_timer_info_t;
+
+/**
+ * Payload of ECHO_EVT_TIMERS.
+ *
+ * The Charlie server pushes the kitchen timers over the WebSocket (they are in
+ * memory on the brain, resolved by `skills/timers`); the panel keeps the last
+ * push and prints it. `count` is the number of valid entries in `timers`, live
+ * ones first. Kept small on purpose: the WebSocket bridge reassembles a text
+ * frame in a 4 KB buffer (`echo_ha.cpp`).
+ */
+typedef struct {
+    uint8_t           count; /*!< Entries used in `timers` (live first). */
+    echo_timer_info_t timers[ECHO_TIMERS_MAX];
+} echo_timers_t;
+
+/** Most dashboard screens a single `updateDisplays` push carries. */
+#define ECHO_DISP_SCREEN_MAX 4
+/** Most text blocks one dashboard screen carries. */
+#define ECHO_DISP_TEXT_MAX   8
+/** Longest text carried in an ECHO_EVT_HA_DISPLAYS payload, NUL included. */
+#define ECHO_DISP_TEXT_LEN   48
+
+/** One absolutely-positioned text block of a dashboard screen. */
+typedef struct {
+    uint8_t ts;                 /*!< Server font multiplier (1..4).            */
+    int16_t cx;                 /*!< Cursor x in panel px, 0 = flow layout.    */
+    int16_t cy;                 /*!< Cursor y in panel px, 0 = flow layout.    */
+    int16_t r;                  /*!< Rotation in degrees (kept, not rendered). */
+    char    v[ECHO_DISP_TEXT_LEN];
+} echo_ha_disp_text_t;
+
+/** One screen of an ECHO_EVT_HA_DISPLAYS payload (`k` and its texts). */
+typedef struct {
+    uint8_t             screen; /*!< Server screen key `k`.               */
+    uint8_t             count;  /*!< Entries used in `texts`.             */
+    echo_ha_disp_text_t texts[ECHO_DISP_TEXT_MAX];
+} echo_ha_disp_screen_t;
+
+/**
+ * Payload of ECHO_EVT_HA_DISPLAYS.
+ *
+ * The Charlie server pushes the dashboard it draws (`dashboard/screensUpdates`)
+ * over the WebSocket: an array of screens, each `{ "k": <n>, "texts": [...] }`
+ * with every text already placeholder-resolved and optionally positioned
+ * (`cx`/`cy`) and sized (`ts`). The panel owns the rendering. Kept bounded so the
+ * event-bus copy stays a couple of KB; the WebSocket bridge reassembles a text
+ * frame in a 4 KB buffer (`echo_ha.cpp`).
+ */
+typedef struct {
+    uint8_t               count; /*!< Entries used in `screens`. */
+    echo_ha_disp_screen_t screens[ECHO_DISP_SCREEN_MAX];
+} echo_ha_displays_t;
 
 /**
  * @brief Create the default event loop. Safe to call twice (returns ESP_OK).

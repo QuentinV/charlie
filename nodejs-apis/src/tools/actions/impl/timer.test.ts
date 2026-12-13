@@ -5,6 +5,13 @@ import timerTools from './timer';
 jest.mock('../../../echo/announce', () => ({
     announce: jest.fn(async () => 1),
 }));
+// The timers also push the panel rack through `echo/service`, which reaches
+// `echo/listen` and (below it) the ESM-only `uuid`: mocked like the
+// announcement, so this suite stays about the action tools.
+jest.mock('../../../echo/service', () => ({
+    broadcastToConnectedEchos: jest.fn(async () => undefined),
+    sendToConnectedEchos: jest.fn(async () => undefined),
+}));
 jest.mock('../../../manager/services/activities', () => ({
     log: jest.fn(async () => undefined),
 }));

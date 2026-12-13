@@ -10,6 +10,8 @@ import {
     renderForPrompt,
     resolveIntentWithMemory,
     TV_VOLUME_PREF,
+    WORKSPACE_BY_INTENT,
+    WORKSPACE_BY_SCREEN,
 } from './memory.logic';
 import { ConversationEntry, MemoryView, UserMemory } from './memory.types';
 
@@ -154,5 +156,13 @@ describe('memory.logic', () => {
         expect(text).toBe(
             "[user] allume\n[action] turnOnDevice (done)\n[assistant] C'est fait."
         );
+    });
+
+    test('maps intents and screens to their conversation workspace', () => {
+        expect(WORKSPACE_BY_INTENT.takeShoppingItem).toBe('shopping');
+        expect(WORKSPACE_BY_INTENT.turnOnDevice).toBe('devices');
+        expect(WORKSPACE_BY_SCREEN.shopping).toBe('shopping');
+        // A screen nobody mapped claims no workspace.
+        expect(WORKSPACE_BY_SCREEN.home).toBeUndefined();
     });
 });

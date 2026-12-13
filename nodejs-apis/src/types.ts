@@ -58,6 +58,23 @@ export interface SkillTurn {
     user?: string;
     /** Conversation/session id of the turn. */
     sessionId?: string;
+    /** What is on screen right now (echo screen / web route), when known. */
+    screen?: string;
+    /** Room the utterance came from, when known. */
+    room?: string;
+    /**
+     * The conversation focus of the turn, read once by the pipeline and handed
+     * in so a context stays pure and cheap (no memory/DB access of its own).
+     * Mirrors `ConversationContext` in `ai/memory.types.ts`.
+     */
+    focus?: {
+        workspace?: string;
+        lastIntent?: string;
+        lastSlots?: Record<string, string>;
+        entities?: Record<string, string>;
+        screen?: string;
+        room?: string;
+    };
 }
 
 /** The state a skill context resolves to for one turn. */
@@ -66,12 +83,19 @@ export interface SkillContextState {
     active: boolean;
     /** Block appended to the LLM's system prompt while the context is active. */
     prompt?: string;
+    /** Workspace this context puts in the foreground (`shopping`, `cooking`…). */
+    workspace?: string;
+    /**
+     * Entities of the workspace published in the turn's focus, so an elliptical
+     * command knows what it targets (`{ text: 'lait' }` → "coche" alone).
+     */
+    focus?: Record<string, string>;
 }
 
 /**
  * Extra conversation context a skill can activate for a turn.
  *
- * `name` is the block under `contexts:` in `ai/nlu/intents.yml`: while it is
+ * `name` is the block under `contexts:` in `ai/nlu/french/intents.yml`: while it is
  * active those intents become matchable *in addition* to the global ones. The
  * prompt is the same information handed to the LLM, so a question the router
  * cannot classify still gets an answer about what the house is doing.
@@ -79,6 +103,12 @@ export interface SkillContextState {
 export interface SkillContext {
     /** Context name, e.g. `cooking`. */
     name: string;
+    /**
+     * Workspace this context represents (defaults to `name`). It is what the
+     * pipeline records after an intent of that workspace executes, and what
+     * makes the workspace's scoped intents matchable on the next turn.
+     */
+    workspace?: string;
     /**
      * Decide per turn. Must be cheap (memory, not the network) and must not
      * throw — the registry isolates failures, but a failing skill is inactive.
@@ -709,7 +739,19 @@ export interface RecipeRecord {
     ingredientsFold?: string;
     /** Web sources only. */
     sourceUrl?: string;
+    /** The source page's own picture (a Marmiton URL), kept as provenance. */
     imageUrl?: string;
+    /**
+     * The household's **own** photo of the dish: a `data:` URL of a JPEG the
+     * browser resized (~50 kB), so a hand-written recipe has a picture and an
+     * imported one can be replaced. It lives on the document but **never in a
+     * payload**: `publicRecipe` (`skills/recipes/api.ts`) strips it and answers
+     * `photoUrl`, the route that serves it (`GET /api/recipes/:id/image`), so
+     * browsing the library costs no image bytes and no model ever sees one.
+     * Absent = the household has no photo of this recipe — `imageUrl` above is
+     * what shows, so a UI draws `photoUrl ?? imageUrl`.
+     */
+    imageData?: string;
     description?: string;
     category?: string;
     author?: string;

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { Box } from '@mui/material';
+import { panelDisplaySize } from './layouts';
 import { CHAR_HEIGHT, CHAR_WIDTH, substitutePlaceholders } from './screenUtils';
 import {
     applyRotation,
@@ -33,7 +34,7 @@ function paintBackground(ctx, panel) {
     ctx.fillRect(0, 0, w, h);
 
     ctx.strokeStyle =
-        kind === 'tft' ? 'rgba(90,140,255,0.16)' : 'rgba(255,255,255,0.09)';
+        kind === 'lcd'? 'rgba(255,255,255,0.09)' : kind === 'tft' ? 'rgba(90,140,255,0.16)' : 'rgba(255,255,255,0.09)';
     ctx.lineWidth = 1;
     for (let x = 16; x < w; x += 16) {
         ctx.beginPath();
@@ -78,7 +79,6 @@ function paintClock(ctx, panel) {
  * @param {boolean} [props.preview] Render placeholders replaced by `overrides`.
  * @param {Record<string, string>} [props.overrides]
  * @param {boolean} [props.readOnly]
- * @param {number} [props.scale] CSS pixels per device pixel.
  */
 export const ScreenCanvas = ({
     panel,
@@ -89,7 +89,6 @@ export const ScreenCanvas = ({
     preview = false,
     overrides = {},
     readOnly = false,
-    scale = 2,
 }) => {
     const canvasRef = useRef(null);
     /** Extents measured while drawing, in logical coordinates (hit-testing). */
@@ -238,6 +237,10 @@ export const ScreenCanvas = ({
         dragRef.current = null;
     };
 
+    // The canvas is drawn at the panel's own resolution; how big it lands on
+    // screen comes from the panel's `zoom` (see `panelDisplaySize`).
+    const { width: previewWidth, zoom } = panelDisplaySize(panel);
+
     return (
         <Box sx={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
             <canvas
@@ -250,9 +253,12 @@ export const ScreenCanvas = ({
                 onPointerCancel={endDrag}
                 style={{
                     width: '100%',
-                    maxWidth: panel.w * scale,
+                    maxWidth: previewWidth,
                     aspectRatio: `${panel.w} / ${panel.h}`,
-                    imageRendering: 'pixelated',
+                    // Nearest-neighbour magnifies faithfully but holes the
+                    // glyphs when it shrinks a large panel — let the browser
+                    // interpolate below 1 CSS px per device px.
+                    imageRendering: zoom >= 1 ? 'pixelated' : 'auto',
                     display: 'block',
                     border: '1px solid #3a3a3a',
                     borderRadius: 4,

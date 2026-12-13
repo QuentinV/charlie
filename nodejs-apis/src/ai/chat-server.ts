@@ -2,6 +2,7 @@ import { WebSocketServer } from 'ws';
 import { answer } from './flow';
 import { endSession } from './llm';
 import { stt } from '../echo/stt';
+import { getPending as askedQuestion } from './pending';
 import { getPending, identify } from './voiceProfile';
 import { settings } from '../manager/services/settings';
 import { findTokenByRaw } from '../auth/store';
@@ -30,6 +31,19 @@ function followUpTimeout(registering: boolean): number | undefined {
 }
 
 /**
+ * The candidates of the question the turn just asked — the web UI renders them as
+ * clickable answers, where an echo reads them out. **Nothing is volunteered**: the
+ * list is empty unless an action asked a question, and the client sends the click
+ * back as ordinary text (`pending.answer` consumes it, same path as a typed word).
+ */
+function candidateOptions(
+    sessionId: string | undefined,
+    user: string | undefined
+): string[] {
+    return askedQuestion({ sessionId, user })?.options ?? [];
+}
+
+/**
  * Chat WebSocket endpoint (`/ws/chat`).
  *
  * The browser streams raw PCM16 (16 kHz, mono) audio instead of doing speech
@@ -45,7 +59,8 @@ function followUpTimeout(registering: boolean): number | undefined {
  *   client → <text> / { text }        typed message
  *   server → { c: 'transcript', v, ignored }  what ASR heard (voice turns)
  *   server → { c: 'user', v, score }  identified speaker (voice turns only)
- *   server → { c: 'text',     v }     full answer text
+ *   server → { c: 'text',     v, options? }  full answer text (+ the candidates of
+ *                                    the question it just asked, for the UI to click)
  *   server → { c: 'feedback', v }     short acknowledgement
  *   server → <binary WAV>             spoken answer
  *   server → { c: 'playAudio', conversation }
@@ -81,6 +96,8 @@ export function setupChatServer(server: any) {
         let sessionAudio = Buffer.alloc(0);
         let manual = false;
         let processing = false;
+        /** What the web UI is showing (active tab), when it tells us. */
+        let screen: string | undefined;
 
         const send = (payload: any) => ws.send(JSON.stringify(payload));
 
@@ -138,6 +155,7 @@ export function setupChatServer(server: any) {
                     user: options.user,
                     audio: options.audio,
                     audioType: 'audio/wav',
+                    screen,
                 });
                 if (a.conversation) {
                     // A voice-profile registration needs a longer window: the
@@ -152,7 +170,11 @@ export function setupChatServer(server: any) {
                     conversation.release(decision.sessionId);
                 }
 
-                send({ c: 'text', v: a.text });
+                send({
+                    c: 'text',
+                    v: a.text,
+                    options: candidateOptions(decision.sessionId, options.user),
+                });
                 send({ c: 'feedback', v: a.short });
                 ws.send(a.audio, { binary: true });
                 send({
@@ -245,6 +267,12 @@ export function setupChatServer(server: any) {
                 frame = JSON.parse(raw);
             } catch {
                 // not JSON — plain text frame
+            }
+
+            // The web UI tells us what it is showing: the active tab is the
+            // conversation context ("coche le lait" with the list on screen).
+            if (typeof frame?.screen === 'string') {
+                screen = frame.screen;
             }
 
             const control = typeof frame?.c === 'string' ? frame.c : raw.trim();

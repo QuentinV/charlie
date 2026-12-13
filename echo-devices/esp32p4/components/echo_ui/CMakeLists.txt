@@ -16,6 +16,7 @@ idf_component_register(
          "fonts/echo_font_12.c"
          "fonts/echo_font_16.c"
          "fonts/echo_font_20.c"
+         "fonts/echo_font_24.c"
          "fonts/echo_font_28.c"
          "fonts/echo_font_40.c"
          "fonts/echo_font_56.c"

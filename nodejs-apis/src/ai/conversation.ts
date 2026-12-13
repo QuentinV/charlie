@@ -11,8 +11,9 @@ export type WakeStripper = (text: string) => string | null;
 export const ECHO_WAKE_WORDS = [
     'charlie, ', 'charlie ', 'charlie. ', 
     'hey charlie, ', 'hey charlie ', 'hey charlie. ', 
-    'eh charlie, ', 'eh charlie ', 'eh charlie. ', 
-    'et charlie, ', 'et charlie ', 'et charlie.     '
+    'eh charlie, ', 'eh, charlie, ', 'eh charlie ', 'eh charlie. ', 
+    'et charlie, ', 'et, charlie, ', 'et charlie ', 'et charlie. ',
+    'hé charlie, ', 'hé, charlie, ', 'hé charlie ', 'hé charlie. '
 ];
 
 /**

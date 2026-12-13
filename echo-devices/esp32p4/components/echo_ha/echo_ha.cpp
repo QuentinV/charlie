@@ -42,19 +42,22 @@ constexpr const char *kNvsNamespace = "echo_ha";
 constexpr const char *kNvsKeyServerIp = "serverIp";
 constexpr const char *kNvsKeyAccuracy = "wordAcc";
 
-/** WebSocket task parameters. The JSON work is shallow, 4 KB of stack is plenty.
- *  Priority is above the audio tasks (capture 6, playback 5): the capture task
- *  streams the utterance into esp_websocket_client_send_bin(), so the WebSocket
- *  task must always be able to preempt it and service the transport (RX, pings)
- *  or the link drops mid-upload. */
-constexpr int kTaskStack = 4608;
+/** WebSocket task parameters. The JSON work is shallow, but the display push
+ *  (`updateDisplays`) parses a multi-KB payload with a nested array, so 6 KB of
+ *  stack leaves room. Priority is above the audio tasks (capture 6, playback 5):
+ *  the capture task streams the utterance into esp_websocket_client_send_bin(),
+ *  so the WebSocket task must always be able to preempt it and service the
+ *  transport (RX, pings) or the link drops mid-upload. */
+constexpr int kTaskStack = 6144;
 constexpr int kTaskPrio = 7;
 constexpr int kBufferSize = 2048;
 constexpr int kReconnectTimeoutMs = 5000;
 constexpr int kNetworkTimeoutMs = 5000;
 
-/** Longest JSON control message we reassemble from frames. */
-constexpr size_t kMaxTextMessage = 1024;
+/** Longest JSON control message we reassemble from frames. Large enough for a
+ *  dashboard `updateDisplays` push (many positioned texts); the old 1 KB budget
+ *  only ever saw a single `feedback` line. */
+constexpr size_t kMaxTextMessage = 4096;
 
 esp_websocket_client_handle_t s_client = nullptr;
 bool                          s_inited = false;
@@ -238,6 +241,125 @@ void post_text(uint8_t screen, const char *text)
     }
 }
 
+/**
+ * Parse a `timers` push (`v` is the array) into an echo_timers_t and publish it.
+ *
+ * The panel owns the whole layout: the server sends printable facts (a label and
+ * two durations), not a rendering. A malformed entry is skipped rather than
+ * failing the batch, so one bad timer never blanks the rack.
+ */
+void post_timers(const cJSON *value)
+{
+    echo_timers_t evt = {};
+    if (cJSON_IsArray(value)) {
+        const cJSON *item = nullptr;
+        cJSON_ArrayForEach(item, value) {
+            if (evt.count >= ECHO_TIMERS_MAX) {
+                break;
+            }
+            if (!cJSON_IsObject(item)) {
+                continue;
+            }
+            echo_timer_info_t *timer = &evt.timers[evt.count];
+            const cJSON *label = cJSON_GetObjectItemCaseSensitive(item, ECHO_HA_KEY_LABEL);
+            const cJSON *remaining =
+                cJSON_GetObjectItemCaseSensitive(item, ECHO_HA_KEY_REMAINING_MS);
+            const cJSON *duration =
+                cJSON_GetObjectItemCaseSensitive(item, ECHO_HA_KEY_DURATION_MS);
+            const cJSON *done = cJSON_GetObjectItemCaseSensitive(item, ECHO_HA_KEY_DONE);
+            if (cJSON_IsString(label)) {
+                strlcpy(timer->label, label->valuestring, sizeof(timer->label));
+            }
+            timer->remaining_ms =
+                (cJSON_IsNumber(remaining) && remaining->valuedouble > 0.0)
+                    ? (uint32_t)(remaining->valuedouble + 0.5)
+                    : 0;
+            timer->duration_ms =
+                (cJSON_IsNumber(duration) && duration->valuedouble > 0.0)
+                    ? (uint32_t)(duration->valuedouble + 0.5)
+                    : 0;
+            timer->live = !cJSON_IsTrue(done);
+            evt.count++;
+        }
+    }
+    esp_err_t err = echo_event_bus_post(ECHO_EVT_TIMERS, &evt, sizeof(evt));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not publish timers: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "timers pushed (%u)", (unsigned)evt.count);
+    }
+}
+
+/* Static scratch for the (large) dashboard payload: the event bus copies it on
+ * post, so a file-scope buffer keeps a couple of KB off the WebSocket stack. */
+echo_ha_displays_t s_displays = {};
+
+/**
+ * Parse an `updateDisplays` push (`v` is the array) into an echo_ha_displays_t
+ * and publish it.
+ *
+ * `v` is an array of screens, each `{ "k": <n>, "texts": [ { "v": …, "ts": …,
+ * "cx": …, "cy": …, "r": … } ] }`. The panel owns the rendering (it maps `ts` to
+ * one of its fonts and places a text at `cx`/`cy`), so the push is a list of
+ * facts, not pixels. Malformed screens/texts are skipped, never failing the
+ * batch, so one bad entry does not blank the dashboard.
+ */
+void post_displays(const cJSON *value)
+{
+    echo_ha_displays_t *evt = &s_displays;
+    memset(evt, 0, sizeof(*evt));
+    if (cJSON_IsArray(value)) {
+        const cJSON *item = nullptr;
+        cJSON_ArrayForEach(item, value) {
+            if (evt->count >= ECHO_DISP_SCREEN_MAX) {
+                break;
+            }
+            if (!cJSON_IsObject(item)) {
+                continue;
+            }
+            const cJSON *k = cJSON_GetObjectItemCaseSensitive(item, ECHO_HA_KEY_SCREEN);
+            if (!cJSON_IsNumber(k)) {
+                continue;
+            }
+            echo_ha_disp_screen_t *screen = &evt->screens[evt->count];
+            screen->screen = (uint8_t)k->valueint;
+            const cJSON *texts = cJSON_GetObjectItemCaseSensitive(item, ECHO_HA_KEY_TEXTS);
+            if (cJSON_IsArray(texts)) {
+                const cJSON *node = nullptr;
+                cJSON_ArrayForEach(node, texts) {
+                    if (screen->count >= ECHO_DISP_TEXT_MAX) {
+                        break;
+                    }
+                    if (!cJSON_IsObject(node)) {
+                        continue;
+                    }
+                    echo_ha_disp_text_t *text = &screen->texts[screen->count];
+                    const cJSON *v = cJSON_GetObjectItemCaseSensitive(node, ECHO_HA_KEY_VALUE);
+                    const cJSON *ts = cJSON_GetObjectItemCaseSensitive(node, ECHO_HA_KEY_TS);
+                    const cJSON *cx = cJSON_GetObjectItemCaseSensitive(node, ECHO_HA_KEY_CX);
+                    const cJSON *cy = cJSON_GetObjectItemCaseSensitive(node, ECHO_HA_KEY_CY);
+                    const cJSON *r = cJSON_GetObjectItemCaseSensitive(node, ECHO_HA_KEY_R);
+                    if (cJSON_IsString(v)) {
+                        strlcpy(text->v, v->valuestring, sizeof(text->v));
+                    }
+                    text->ts = cJSON_IsNumber(ts) ? (uint8_t)ts->valueint : 1;
+                    text->cx = cJSON_IsNumber(cx) ? (int16_t)cx->valueint : 0;
+                    text->cy = cJSON_IsNumber(cy) ? (int16_t)cy->valueint : 0;
+                    text->r = cJSON_IsNumber(r) ? (int16_t)r->valueint : 0;
+                    screen->count++;
+                }
+            }
+            evt->count++;
+        }
+    }
+    esp_err_t err = echo_event_bus_post(ECHO_EVT_HA_DISPLAYS, evt, sizeof(*evt));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not publish displays: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "displays pushed (%u screens)", (unsigned)evt->count);
+    }
+}
+
 void handle_wake_accuracy(double value)
 {
     double clamped = value < 0.0 ? 0.0 : (value > 1.0 ? 1.0 : value);
@@ -336,10 +458,10 @@ void handle_command(const char *json, size_t len)
     } else if (strcmp(name, ECHO_HA_CMD_FEEDBACK) == 0) {
         post_text(0, cJSON_IsString(value) ? value->valuestring : "");
     } else if (strcmp(name, ECHO_HA_CMD_UPDATE_DISPLAYS) == 0) {
-        /* Retired: the device pulls its screen bundle over HTTP and renders it
-         * locally. Old servers still send this command; acknowledge it without
-         * doing anything so they do not retry. */
-        ESP_LOGI(TAG, "updateDisplays ignored (device pulls its UI)");
+        /* The dashboard page renders the `dashboard/screensUpdates` push: the
+         * server sends the drawn screens (k + positioned texts) every
+         * refreshTime seconds. Parse and publish; the UI task paints it. */
+        post_displays(value);
     } else if (strcmp(name, ECHO_HA_CMD_GET_VERSIONS) == 0) {
         echo_ha_send_versions();
     } else if (strcmp(name, ECHO_HA_CMD_UI_RELOAD) == 0) {
@@ -348,6 +470,11 @@ void handle_command(const char *json, size_t len)
          * over HTTP. */
         ESP_LOGI(TAG, "UI reload requested");
         echo_event_bus_post_simple(ECHO_EVT_UI_RELOAD);
+    } else if (strcmp(name, ECHO_HA_CMD_TIMERS) == 0) {
+        /* The kitchen timers live in memory on the brain (`skills/timers`); the
+         * panel keeps the last push and prints it, so no page is republished for
+         * a countdown. */
+        post_timers(value);
     } else if (strcmp(name, ECHO_HA_CMD_OTA) == 0) {
         /* The download/flash itself lives in echo_ota, which owns the HTTP client
          * and the OTA partitions. Forward the request on the event bus so this

@@ -13,7 +13,44 @@
  */
 import { RecipeEstimatedFor, RecipeIngredient, RecipeRecord } from '../../types';
 import { splitSteps } from '../../skills/cook/steps';
-import { COOK_MAX_STEPS, CookRecipeDetail, CookRecap } from '../ui/templates/cook';
+
+/**
+ * Step budget of one cooking session.
+ *
+ * Kept here now that the C++ screen renders the session directly: the limit
+ * only bounds how many steps `splitSteps` merges into a handful of screens.
+ */
+export const COOK_MAX_STEPS = 24;
+
+/** The recipe being cooked, as the session exposes it (no database types). */
+export interface CookRecipeDetail {
+    id: string;
+    title: string;
+    summary?: string;
+    steps: string[];
+    ingredients: RecipeIngredient[];
+    estimatedFor?: RecipeEstimatedFor;
+    prepTimeS?: number;
+    cookTimeS?: number;
+}
+
+/** One line of the finished recap. `ms` is absent for an instant step. */
+export interface CookRecapStep {
+    text: string;
+    ms?: number;
+}
+
+/** What a finished dish took, step by step, plus its timers and notes. */
+export interface CookRecap {
+    recipeId: string;
+    title: string;
+    /** Wall-clock time from opening the recipe to finishing it. */
+    totalMs: number;
+    steps: CookRecapStep[];
+    timers: { label?: string; ms: number }[];
+    /** What the cook said along the way ("j'ai ajoute les oignons"). */
+    notes: string[];
+}
 
 /** One timer launched from the cooking pages or by voice. */
 export interface CookTimerNote {
@@ -237,7 +274,7 @@ export function addNote(
 
 /* --------------------------------------------------------------- rendering */
 
-/** The recipe as the template needs it (no database in this module). */
+/** The recipe as the screen and the voice tools need it (no database here). */
 export function activeRecipe(session?: CookSession): CookRecipeDetail | undefined {
     if (!session) return undefined;
     return {

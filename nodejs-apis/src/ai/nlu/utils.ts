@@ -1,50 +1,28 @@
 import { compareTwoStrings as cts } from 'string-similarity';
+import { FILLING_WORDS } from './french';
+import { normalize } from './normalize';
 
-const synFillingWords = [
-    'le',
-    'la',
-    'les',
-    'un',
-    'une',
-    'des',
-    'du',
-    'de',
-    'dans',
-    'par',
-    'pour',
-    'à',
-    'en',
-];
+// The folding is used all over the NLU and used to live here: re-exported so every
+// caller keeps importing it from this file.
+export { normalize };
 
+/**
+ * Is this word a filling word (an article or a preposition that carries no
+ * meaning of its own)? The list itself lives with the rest of the language, in
+ * `french/config.yml`.
+ *
+ * Accepts raw or already-normalized input (`'à'` answers like `'a'`).
+ */
 export function isFillingWord(word: string) {
-    return synFillingWords.includes(word);
+    return FILLING_WORDS.has(normalize(word));
 }
 
 export function normalizeAndSplit(text: string, filterFillingsWords?: boolean) {
     let res = normalize(text).split(/\s+/);
     if (filterFillingsWords) {
-        res = res.filter((s) => !synFillingWords.includes(s));
+        res = res.filter((s) => !FILLING_WORDS.has(s));
     }
     return res;
-}
-
-export function normalize(str: string) {
-    return (
-        str
-            .toLowerCase()
-            // Handle accent
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            // replace(/(\p{L})\1{2,}/gu, "$1") // collapse 3+ repeated letters
-            .replace(/[.,;:!?]/g, '')
-            // Treat hyphens / apostrophes as plain separators so that
-            // "est-ce que" / "peux-tu" / "non c'est" match their trigger
-            // written with spaces ("est ce que" / "peux tu" / "non c'est").
-            .replace(/[-–—'’]/g, ' ')
-            // Collapse the extra whitespaces created above
-            .replace(/\s+/g, ' ')
-            .trim()
-    );
 }
 
 export function compareTwoStrings(a: string, b: string): number {

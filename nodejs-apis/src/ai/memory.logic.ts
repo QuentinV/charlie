@@ -29,31 +29,63 @@ const DEVICE_INTENTS = new Set([
     'volumeDown',
 ]);
 
-/** Words that, alone, mean "the previously mentioned device". */
-const PRONOUNS = new Set([
-    'la',
-    'le',
-    'les',
-    'l',
-    'ca',
-    'cela',
-    'celui',
-    'celle',
-    'ceux',
-    'celles',
-    'il',
-    'elle',
-    'ils',
-    'elles',
-    'y',
-    'en',
-    'lui',
-    'leur',
-    'ce',
-    'cet',
-    'cette',
-    'ces',
-]);
+/**
+ * Intent → the conversation workspace it puts in the foreground.
+ *
+ * Recorded after an intent executes, so the **next** turn knows what the
+ * conversation is about: "coche le lait" is resolvable right after "ajoute du
+ * lait à la liste". A workspace with no entry never claims the focus.
+ */
+export const WORKSPACE_BY_INTENT: Record<string, string> = {
+    // shopping
+    addShoppingItem: 'shopping',
+    askShoppingList: 'shopping',
+    takeShoppingItem: 'shopping',
+    clearList: 'shopping',
+    // recipes / cooking
+    searchRecipe: 'recipes',
+    addRecipeIngredients: 'recipes',
+    saveRecipe: 'recipes',
+    saveScanToRecipes: 'recipes',
+    startCooking: 'cooking',
+    cookProgress: 'cooking',
+    cookNext: 'cooking',
+    cookFinish: 'cooking',
+    // timers
+    setTimer: 'timers',
+    askTimers: 'timers',
+    cancelTimer: 'timers',
+    // devices
+    turnOnDevice: 'devices',
+    turnOffDevice: 'devices',
+    openDevice: 'devices',
+    closeDevice: 'devices',
+    pauseDevice: 'devices',
+    deviceStateQuery: 'devices',
+    setBrightness: 'devices',
+    brightnessUp: 'devices',
+    brightnessDown: 'devices',
+    setVolume: 'devices',
+    volumeUp: 'devices',
+    volumeDown: 'devices',
+    setTemperature: 'devices',
+    // media
+    playMusic: 'media',
+};
+
+/**
+ * Screen → the workspace it implies. The web UI tells the turn which tab is
+ * open, and an open shopping list is a context in itself: "coche le lait"
+ * resolves on the very first turn, before any shopping intent was executed.
+ */
+export const WORKSPACE_BY_SCREEN: Record<string, string> = {
+    shopping: 'shopping',
+    recipes: 'recipes',
+    timers: 'timers',
+    musics: 'media',
+};
+
+import { PRONOUNS } from './nlu/french';
 
 export const LIGHT_LEVEL_PREF = 'light.level';
 export const TV_VOLUME_PREF = 'tv.volume';

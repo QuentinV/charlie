@@ -25,6 +25,14 @@ export interface ConversationContext {
     activeRoomId?: string;
     lastIntent?: string;
     lastSlots?: Record<string, string>;
+    /** Conversation workspace in the foreground (`shopping`, `cooking`…). */
+    workspace?: string;
+    /** Named entities of the workspace (`{ text: 'lait' }`, …). */
+    entities?: Record<string, string>;
+    /** What is displayed right now (echo screen / web route), when known. */
+    screen?: string;
+    /** Room the utterance came from, when known. */
+    room?: string;
     user?: string;
     at: number;
 }

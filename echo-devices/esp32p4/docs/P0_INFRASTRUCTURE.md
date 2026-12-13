@@ -192,7 +192,7 @@ strings reach the renderer exactly as authored. File writes go through a
 | LVGL role | Panel | Size | Render buffer | Input |
 | --- | --- | --- | --- | --- |
 | default | MAIN DSI (JD9365) | 800 x 1280 | 800 x 80 RGB565 in PSRAM (128 KB) | GT911 pointer indev |
-| secondary | AUX SPI (ST7796) | 480 x 320 | 480 x 40 RGB565 in internal RAM (38 KB) | none |
+| secondary | AUX SPI (ILI9488) | 320 x 480 | 320 x 40 RGB565 in internal RAM (25 KB) | none |
 
 Design notes:
 
@@ -200,6 +200,17 @@ Design notes:
   its own mutex from a single UI task (`lv_timer_handler`); other tasks send
   small commands through a FreeRTOS queue, so the event loop never blocks on
   rendering.
+* That UI task is pinned to **CPU0**, the core the 3.5" panel's SPI interrupt is
+  allocated on (`spi_bus_initialize()` runs in `echo_display_spi_init()` from
+  `app_main`, which `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0` pins to CPU0).
+  `esp_lcd_panel_io_spi` releases the SPI bus while the colour DMA is still
+  queued, and the packaged ESP-IDF's `spi_bus_lock.c` clears
+  `lock->acquiring_dev` from that release path while the SPI ISR's
+  `bg_exit_core()` re-reads that pointer and dereferences it unchecked: two cores
+  in that window panic with a *Load access fault* at address 0 (observed
+  2026-12-09, ~15 min into a cooking session). IDF master fixes the re-read;
+  until the packaged framework carries the fix, keep every panel pixel writer on
+  the UI task's core — a second writer on CPU1 re-opens the window.
 * `echo_ui_set_service_hook()` retries taking that mutex (`UI_HOOK_ATTEMPTS` ×
   1 s). Whoever installs a hook does so right after `echo_ui_init()`, and the UI
   task can hold the lock for well over a second while it paints the first full
@@ -210,8 +221,10 @@ Design notes:
   `echo_display_id_t`. The DSI driver converts only the flushed rectangle and
   re-syncs only those rows — the IDF DPI driver does a cache write-back when the
   pointer is inside its framebuffer, which keeps partial redraws O(area) instead
-  of O(screen). The AUX driver serialises one row at a time through a 1.4 KB
-  line buffer: native RGB565 on the ST7796, expanded to RGB666 on the ILI9488.
+  of O(screen). The AUX driver converts and sends colour in `SPI_CHUNK_ROWS` =
+  8-row chunks from an 11.5 KB staging buffer in internal RAM, which cuts the
+  shared SPI bus-lock acquisitions for one 480-row frame from 480 to 60: native
+  RGB565 on the ST7796, expanded to RGB666 on the ILI9488.
 * Touch: classified gestures stay on the event bus for app logic, while LVGL
   reads raw press/move/release through `echo_display_touch_read()` so scrolling
   and button presses work. Kconfig options `ECHO_DISPLAY_TOUCH_SWAP_XY`,

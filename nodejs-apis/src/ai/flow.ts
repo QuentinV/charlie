@@ -1,6 +1,23 @@
 import { getActions } from '../tools/actions';
 import { ToolExecutionContext, Tools } from '../types';
-import { findIntent } from './nlu/nlu';
+import {
+    carryOverCandidates,
+    continuationTarget,
+    findIntent,
+    firstTrigger,
+    Intent,
+} from './nlu/nlu';
+import { ConversationContext } from './memory.types';
+import * as pending from './pending';
+import * as router from './nlu/router';
+import { RouterVerdict } from './nlu/router';
+import {
+    describeContexts,
+    describeFocus,
+    describeTurn,
+    traceEnabled,
+} from './nlu/trace';
+import * as undo from './undo';
 import { log } from '../manager/services/activities';
 import { settings } from '../manager/services/settings';
 import { chat } from './llm';
@@ -8,58 +25,42 @@ import { tts } from './tts';
 import * as voiceProfile from './voiceProfile';
 import * as memory from './memory';
 import { expectsFollowUp } from './conversation';
-import { t } from '../tools/actions/langs';
+import { pick, t } from '../tools/actions/langs';
 import { ResolvedSkillContexts, resolveSkillContexts } from '../skills';
 import { v4 as uuid } from 'uuid';
 
 export { expectsFollowUp };
 
-const positiveAnswers = [
-    "C'est fait.",
-    "C'est fait ! Je vais m'octroyer une pause de deux secondes pour fêter ça.",
-    "C'est fait ! J'espère que vous appréciez l'effort.",
-    "C'est comme si c'était fait.",
-    'Mission accomplie.',
-    "Pas de problème, je m'en occupe.",
-    "C'est réglé, chef.",
-    "Biiip... boop... c'est fini!",
-    'Affirmatif.',
-    'Pas de souci.',
-];
-const notPossibleAnswers = [
-    "Cette action n'est pas disponible.",
-    'Je ne peux pas faire ça, malheureusement.',
-    "Désolée, mes pouvoirs s'arrêtent ici.",
-    'Action impossible. Mon système dit non.',
-    'Erreur 404 : Volonté non trouvée.',
-];
-const doesNotUnderstandAnswers = [
-    'Je ne comprends pas.',
-    'Hein ? Peux-tu répéter ?',
-    "Je n'ai pas capté un seul mot.",
-    "C'est du chinois pour moi, ça.",
-    'Vous parlez à une maison, là. Soyez plus clair !',
-    'Pardon ? Ma logique me fait défaut.',
-];
+/** Skill contexts of a turn with no active context. */
+const EMPTY_CONTEXTS: ResolvedSkillContexts = {
+    names: [],
+    prompts: [],
+    focus: {},
+};
 
-function random(arr: string[]) {
-    return arr[Math.floor(Math.random() * arr.length)];
+/**
+ * Write one line to the activity log, best-effort: a failing log must never
+ * break a turn — the assistant is answering a person, not auditing itself.
+ */
+function trace(message: string): void {
+    // `Promise.resolve` around it: a logger that fails — or a stub that returns
+    // nothing — must never break the turn.
+    void Promise.resolve(log('nlu-context', message)).catch(() => undefined);
 }
 
 /** Short acknowledgement label shown on the echo screen. */
 export function shortTextFor(result: unknown): string {
-    if (typeof result === 'string') return 'Ok';
-    if (result === null) return 'Comprends pas';
-    if (result === false) return 'Pas possible';
-    return 'Ok';
+    if (result === null) return t('answers.short.unknown');
+    if (result === false) return t('answers.short.impossible');
+    return t('answers.short.done');
 }
 
 /** Full answer spoken back to the user. */
 export function longTextFor(result: unknown): string {
     if (typeof result === 'string') return result;
-    if (result === null) return random(doesNotUnderstandAnswers);
-    if (result === false) return random(notPossibleAnswers);
-    return random(positiveAnswers);
+    if (result === null) return pick('answers.unknown');
+    if (result === false) return pick('answers.impossible');
+    return pick('answers.done');
 }
 
 /** Outcome label recorded in the conversation log for an executed intent. */
@@ -104,6 +105,14 @@ export interface AskOptions {
      * so a tool that speaks later (a timer) announces on that echo first.
      */
     echoIp?: string;
+    /**
+     * What the caller is showing right now (web route, echo screen). It is the
+     * strongest conversation context: with the shopping list on screen, "coche
+     * le lait" needs no prior turn.
+     */
+    screen?: string;
+    /** Room the utterance came from, when known. */
+    room?: string;
 }
 
 /**
@@ -209,7 +218,11 @@ export async function ask(
     const sessionId = options?.sessionId;
     const audio = options?.audio;
     /** Skill contexts of the turn; empty until resolved below. */
-    let skill: ResolvedSkillContexts = { names: [], prompts: [] };
+    let skill: ResolvedSkillContexts = EMPTY_CONTEXTS;
+    /** How the context resolved: the stage, the focus it started from, the router. */
+    let via: string | undefined;
+    let focusIn: Partial<ConversationContext> | undefined;
+    let verdict: RouterVerdict | undefined;
 
     try {
         // A voice profile registration in progress consumes the next
@@ -227,15 +240,203 @@ export async function ask(
 
         const actions: Tools = await getActions();
 
-        // Skill contexts (a dish in progress, a music session…)
-        skill = await resolveSkillContexts({
-            echoIp: options?.echoIp,
-            user: options?.user,
-            sessionId,
-        }).catch(() => ({ names: [], prompts: [] }));
+        const scope = { user: options?.user, sessionId };
 
-        // First NLU for quick win
-        const res = findIntent(text, { contexts: skill.names });
+        // A question the assistant asked ("précise la pièce") consumes this
+        // utterance: the answer fills the slot and re-runs the original intent.
+        // Typed as `Intent`: `PendingAnswer` is one (name + slots), and the union
+        // is what hid the trigger the trace needs.
+        let res: Intent | undefined = pending.answer(scope, text);
+        if (res) {
+            via = 'pending';
+            trace(`pending: "${text}" answered → ${res.name}`);
+        }
+
+        if (!res) {
+            // What the turn is *about*: the stored focus, plus what the screen
+            // and the room say right now. The screen is the strongest signal
+            // (the user is looking at the shopping list), so it wins the
+            // workspace for this turn — without persisting it.
+            const screenWorkspace = options?.screen
+                ? memory.WORKSPACE_BY_SCREEN[options.screen]
+                : undefined;
+            const focus = {
+                ...memory.peekContext(scope),
+                ...(options?.screen ? { screen: options.screen } : {}),
+                ...(options?.room ? { room: options.room } : {}),
+                ...(screenWorkspace ? { workspace: screenWorkspace } : {}),
+            };
+            focusIn = focus;
+            if (traceEnabled()) {
+                trace(
+                    `focus-in: ${describeFocus(focus)}${
+                        screenWorkspace ? ` (screen → ${screenWorkspace})` : ''
+                    }`
+                );
+            }
+
+            // Skill contexts (a dish in progress, a list being edited…). The
+            // focus is read here, once, and handed in: contexts stay pure.
+            skill = await resolveSkillContexts({
+                echoIp: options?.echoIp,
+                user: options?.user,
+                sessionId,
+                screen: options?.screen,
+                room: options?.room,
+                focus,
+            }).catch(() => EMPTY_CONTEXTS);
+
+            // First NLU for quick win
+            res = findIntent(text, {
+                contexts: skill.names,
+                focus: skill.focus,
+                // The trigger and its score feed the trace (and the fuzzy-win
+                // miner); nothing about the match itself depends on it.
+                withConfidence: true,
+            });
+            if (res) via = 'intent';
+            if (traceEnabled()) {
+                trace(
+                    `contexts: ${describeContexts(
+                        skill.names,
+                        skill.workspace,
+                        skill.focus,
+                        focus.workspace
+                    )}`
+                );
+            }
+
+            // "et le salon aussi": re-apply the previous intent to the new
+            // target. **One frame, every workspace** — it used to be a
+            // `repeatLast` intent declared per workspace, which is why it
+            // worked for devices and silently failed for the shopping list:
+            // "et aussi du chocolat" resolved to nothing at all. The vocabulary
+            // of a continuation lives in `nlu.ts`, where the grammar lives.
+            if (!res) {
+                const last = focus.lastIntent;
+                const trigger = last ? firstTrigger(last) : undefined;
+                const target = continuationTarget(text);
+                if (target && !trigger) {
+                    if (traceEnabled()) {
+                        trace(
+                            `carry-over: "${target}" but no last intent to repeat`
+                        );
+                    }
+                } else if (trigger && target) {
+                    // A ladder, first match wins: the remainder as spoken (the
+                    // verb was there), then with the trigger in front.
+                    for (const candidate of carryOverCandidates(
+                        trigger,
+                        target
+                    )) {
+                        const matched = findIntent(candidate, {
+                            contexts: skill.names,
+                            focus: skill.focus,
+                            withConfidence: true,
+                        });
+                        if (matched) {
+                            res = matched;
+                            via = 'carry-over';
+                            if (traceEnabled()) {
+                                trace(
+                                    `carry-over: "${trigger}" + "${target}" → ${matched.name} ("${candidate}")`
+                                );
+                            }
+                            break;
+                        }
+                    }
+                    if (!res && traceEnabled()) {
+                        trace(
+                            `carry-over: "${trigger}" + "${target}" → no match`
+                        );
+                    }
+                }
+            }
+
+            // Still nothing: the router gets the last word. It only guesses the
+            // *workspace* (never an action) and only unlocks that workspace's
+            // scoped intents — so a wrong guess cannot invent anything. The
+            // deterministic path above always wins when it matched.
+            if (!res) {
+                verdict = router.explainWorkspace(text);
+                const guess = verdict.accepted ? verdict : undefined;
+                if (guess && guess.workspace !== skill.workspace) {
+                    const retry = await resolveSkillContexts({
+                        echoIp: options?.echoIp,
+                        user: options?.user,
+                        sessionId,
+                        screen: options?.screen,
+                        room: options?.room,
+                        focus: { ...focus, workspace: guess.workspace },
+                    }).catch(() => EMPTY_CONTEXTS);
+
+                    const routed = findIntent(text, {
+                        contexts: retry.names,
+                        focus: retry.focus,
+                        withConfidence: true,
+                    });
+                    if (routed) {
+                        res = routed;
+                        skill = retry;
+                        via = 'router';
+                    } else if (traceEnabled()) {
+                        // The router was sure and had nothing to unlock: either
+                        // the workspace ships no context, or its vocabulary does
+                        // not cover this phrasing. Both are worth seeing — this
+                        // is the line that was missing while a 1.00/1.00 verdict
+                        // produced nothing at all.
+                        trace(
+                            `router: switch(→${guess.workspace}) → nothing to unlock (contexts=[${retry.names.join(',')}])`
+                        );
+                    }
+                } else if (traceEnabled() && guess) {
+                    // The router is most valuable when it *agrees*: it is
+                    // saying "this utterance belongs to the workspace you are
+                    // already in". Nothing to switch — which is why the trace
+                    // has to say so, instead of printing nothing at all.
+                    trace(
+                        `router: agrees with ws=${skill.workspace} — nothing to switch`
+                    );
+                }
+            }
+        }
+
+        // "non, pas ça": take back the last reversible action. Only when one is
+        // pending — otherwise the word keeps its ordinary meaning.
+        if (res?.name === 'deny' || res?.name === 'undo') {
+            const record = undo.takeUndo(scope);
+            if (record) {
+                trace(`undo: "${text}" → took back ${record.label}`);
+                await record.run();
+                return record.reply;
+            }
+        }
+
+        // One context line per turn: what was said, and how the context resolved.
+        if (isLog) {
+            trace(
+                describeTurn({
+                    text,
+                    via: via ?? (res ? 'intent' : 'none'),
+                    ...(res?.name ? { intent: res.name } : {}),
+                    contexts: skill.names,
+                    ...(skill.workspace ? { workspace: skill.workspace } : {}),
+                    ...(focusIn?.workspace
+                        ? { focusWorkspace: focusIn.workspace }
+                        : {}),
+                    ...(res?.trigger
+                        ? {
+                              match: {
+                                  trigger: res.trigger,
+                                  score: res.confidence,
+                              },
+                          }
+                        : {}),
+                    focus: focusIn,
+                    router: verdict,
+                })
+            );
+        }
 
         isLog && log('nlu', 'Find intent', { context: { text }, data: res });
         if (res?.name && actions[res.name]) {
@@ -272,6 +473,22 @@ export async function ask(
                 at: Date.now(),
             });
 
+            // Remember what the conversation is about, so the next turn's
+            // context resolution can match an elliptical command.
+            const workspace = memory.WORKSPACE_BY_INTENT[resolved.name];
+            if (workspace) {
+                memory.setContext(scope, {
+                    workspace,
+                    lastIntent: resolved.name,
+                    lastSlots: resolved.slots,
+                });
+                if (traceEnabled()) {
+                    trace(
+                        `focus-out: ${describeFocus(memory.peekContext(scope))}`
+                    );
+                }
+            }
+
             // Implicit preference learning: only from explicitly provided
             // values (computed on the original, unresolved intent).
             if (options?.user && response !== false && response !== null) {
@@ -282,7 +499,7 @@ export async function ask(
             }
 
             if (response === true) {
-                return random(positiveAnswers);
+                return pick('answers.done');
             } else if (response === false) {
                 return false;
             } else if (response !== null) {

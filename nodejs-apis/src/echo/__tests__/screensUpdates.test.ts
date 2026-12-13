@@ -8,7 +8,7 @@ import {
     clearScreenUpdatesForIp,
     resetScreenDeviceCache,
     startScreenUpdatesForIp,
-} from '../screensUpdates';
+} from '../dashboard/screensUpdates';
 
 jest.mock('../../core/db', () => ({
     cs: { devices: { findOne: jest.fn() } },

@@ -1,11 +1,18 @@
 import { announce } from '../../../echo/announce';
 import { sendPushNotifcation } from '../../../core/notifications';
+import {
+    broadcastToConnectedEchos,
+    sendToConnectedEchos,
+} from '../../../echo/service';
 import { MAX_TIMER_MS } from '../service.logic';
 import {
     cancelTimer,
     lastFinishedTimers,
     listTimers,
     newTimer,
+    PANEL_TIMERS_MAX,
+    panelTimers,
+    pushTimersToEcho,
     resetTimersForTest,
     TIMER_HISTORY,
 } from '../service';
@@ -19,10 +26,23 @@ jest.mock('../../../manager/services/activities', () => ({
 jest.mock('../../../core/notifications', () => ({
     sendPushNotifcation: jest.fn(async () => undefined),
 }));
+// The panel push goes through `echo/service` (which reaches the live sockets in
+// `echo/listen`): stubbed so this suite stays about the registry, and mocked so
+// the broadcast can be asserted.
+jest.mock('../../../echo/service', () => ({
+    broadcastToConnectedEchos: jest.fn(async () => undefined),
+    sendToConnectedEchos: jest.fn(async () => undefined),
+}));
 
 const mockAnnounce = announce as jest.MockedFunction<typeof announce>;
 const mockPush = sendPushNotifcation as jest.MockedFunction<
     typeof sendPushNotifcation
+>;
+const mockBroadcast = broadcastToConnectedEchos as jest.MockedFunction<
+    typeof broadcastToConnectedEchos
+>;
+const mockSend = sendToConnectedEchos as jest.MockedFunction<
+    typeof sendToConnectedEchos
 >;
 
 /** The message announced by the first ring. */
@@ -33,6 +53,8 @@ describe('timers', () => {
         jest.useFakeTimers();
         mockAnnounce.mockClear();
         mockPush.mockClear();
+        mockBroadcast.mockClear();
+        mockSend.mockClear();
         resetTimersForTest();
     });
 
@@ -184,6 +206,7 @@ describe('timers', () => {
                 label: 'Pates',
                 durationMs: 600000,
                 firedAt: expect.any(Number),
+                createdAt: expect.any(Number),
                 user: 'Quentin',
             },
         ]);
@@ -206,5 +229,107 @@ describe('timers', () => {
         expect(kept).toHaveLength(TIMER_HISTORY);
         // Newest first: the panel prints row 1 as the timer that just went off.
         expect(kept.map((timer) => timer.label)).toEqual(['m6', 'm5', 'm4', 'm3', 'm2']);
+    });
+
+    /* ----------------------------------------------- the panel rack push */
+
+    test('pushes the rack on create, ring and cancel', () => {
+        const created = newTimer({ durationMs: 60000, label: 'pates' });
+        expect(created.ok).toBe(true);
+        // The device shows a live card the moment the timer exists.
+        expect(mockBroadcast).toHaveBeenLastCalledWith({
+            c: 'timers',
+            v: [
+                {
+                    label: 'pates',
+                    remainingMs: 60000,
+                    durationMs: 60000,
+                    done: false,
+                },
+            ],
+        });
+
+        jest.advanceTimersByTime(60000);
+        // A ring is a done card: same label, no time left.
+        expect(mockBroadcast).toHaveBeenLastCalledWith({
+            c: 'timers',
+            v: [
+                {
+                    label: 'pates',
+                    remainingMs: 0,
+                    durationMs: 60000,
+                    done: true,
+                },
+            ],
+        });
+
+        newTimer({ durationMs: 60000, label: 'four' });
+        cancelTimer('four');
+        // The cancelled card is gone; the ring stays.
+        expect(mockBroadcast).toHaveBeenLastCalledWith({
+            c: 'timers',
+            v: [
+                {
+                    label: 'pates',
+                    remainingMs: 0,
+                    durationMs: 60000,
+                    done: true,
+                },
+            ],
+        });
+    });
+
+    test('keeps the creation order and caps the rack', () => {
+        for (let i = 0; i < PANEL_TIMERS_MAX + 2; i += 1) {
+            newTimer({ durationMs: 60000 + i * 1000, label: `m${i}` });
+        }
+
+        const rack = panelTimers();
+        expect(rack).toHaveLength(PANEL_TIMERS_MAX);
+        expect(rack.map((card) => card.label)).toEqual([
+            'm0',
+            'm1',
+            'm2',
+            'm3',
+            'm4',
+            'm5',
+        ]);
+        expect(rack.every((card) => !card.done)).toBe(true);
+    });
+
+    test('interleaves a ring with the live timers in creation order', () => {
+        newTimer({ durationMs: 60000, label: 'first' }); // created first
+        jest.advanceTimersByTime(30000);
+        newTimer({ durationMs: 60000, label: 'later' }); // created after it
+        jest.advanceTimersByTime(30000); // 'first' rings here
+
+        expect(panelTimers()).toEqual([
+            { label: 'first', remainingMs: 0, durationMs: 60000, done: true },
+            {
+                label: 'later',
+                remainingMs: 30000,
+                durationMs: 60000,
+                done: false,
+            },
+        ]);
+    });
+
+    test('sends the rack to a single device that just connected', () => {
+        newTimer({ durationMs: 60000, label: 'pates' });
+        mockSend.mockClear();
+
+        pushTimersToEcho('192.168.1.10');
+
+        expect(mockSend).toHaveBeenCalledWith('192.168.1.10', {
+            c: 'timers',
+            v: [
+                {
+                    label: 'pates',
+                    remainingMs: 60000,
+                    durationMs: 60000,
+                    done: false,
+                },
+            ],
+        });
     });
 });

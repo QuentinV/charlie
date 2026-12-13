@@ -15,9 +15,12 @@ import {
     Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
+import AddAPhotoOutlinedIcon from '@mui/icons-material/AddAPhotoOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import { useTranslation } from 'react-i18next';
 import { apiStrict } from '../../api/charlie';
+import { RecipeImage } from './RecipeImage';
+import { resizeRecipeImage } from './resize';
 
 /** A blank ingredient row: a recipe needs at least one, so the form starts with one. */
 const emptyIngredient = () => ({
@@ -27,7 +30,13 @@ const emptyIngredient = () => ({
     note: '',
 });
 
-/** What the form holds when nothing is being edited. */
+/**
+ * What the form holds when nothing is being edited.
+ *
+ * `photo` is the household's own picture, and it has three states the server
+ * reads as three different instructions: `undefined` (untouched — keep what is
+ * stored), `null` (removed) and a resized `{dataUrl, bytes}` (set/replace).
+ */
 const emptyForm = () => ({
     title: '',
     persons: '',
@@ -37,6 +46,7 @@ const emptyForm = () => ({
     cookTime: '',
     ingredients: [emptyIngredient()],
     steps: '',
+    photo: undefined,
 });
 
 /** Minutes typed in the form -> seconds a `Recipe` stores. */
@@ -71,6 +81,9 @@ const formOf = (record) => {
         cookTime: minutesOf(recipe.cookTimeS),
         ingredients: ingredients.length ? ingredients : [emptyIngredient()],
         steps: (recipe.steps ?? []).join('\n'),
+        // Reopening an existing recipe never carries a picture with it: the
+        // stored one is only replaced if the household picks another.
+        photo: undefined,
     };
 };
 
@@ -115,6 +128,10 @@ export const RecipeDialog = ({ open, record, onClose, onSaved }) => {
     const [form, setForm] = useState(emptyForm);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    /** A photo is being resized in the browser: the save button waits for it. */
+    const [resizing, setResizing] = useState(false);
+    /** Why the last picked file was refused (a HEIC, a picture too detailed). */
+    const [photoError, setPhotoError] = useState('');
     const isEdit = !!record?.id;
 
     // Reopening always starts from what is stored, never from a stale draft.
@@ -122,9 +139,49 @@ export const RecipeDialog = ({ open, record, onClose, onSaved }) => {
         if (!open) return;
         setForm(record ? formOf(record) : emptyForm());
         setError('');
+        setPhotoError('');
     }, [open, record]);
 
     const patch = (fields) => setForm((current) => ({ ...current, ...fields }));
+
+    /**
+     * What the preview shows: the photo just picked, the one the server serves
+     * today (`photoUrl`), or — after a removal — the page's own picture, which is
+     * what the record falls back to (`imageUrl` is provenance and an edit never
+     * destroys it).
+     */
+    const previewUrl =
+        form.photo === undefined
+            ? (record?.photoUrl ?? record?.imageUrl)
+            : (form.photo?.dataUrl ?? record?.imageUrl);
+    /**
+     * There is something to remove — and only that: an untouched recipe offers it
+     * when the server has a photo, a touched one when a picture is currently
+     * picked (after a removal, there is nothing left to remove).
+     */
+    const canRemove = form.photo === undefined ? !!record?.photoUrl : !!form.photo;
+
+    /** A picked file, resized here — the server caps what it accepts, not more. */
+    const pickPhoto = async (event) => {
+        const file = event.target.files?.[0];
+        // Same file twice in a row must be possible after a failure.
+        event.target.value = '';
+        if (!file) return;
+
+        setPhotoError('');
+        setResizing(true);
+        try {
+            patch({ photo: await resizeRecipeImage(file) });
+        } catch (e) {
+            setPhotoError(
+                e?.code === 'too-big'
+                    ? t('recipes.photo.tooBig')
+                    : t('recipes.photo.failed')
+            );
+        } finally {
+            setResizing(false);
+        }
+    };
 
     const patchIngredient = (index, fields) =>
         setForm((current) => ({
@@ -157,7 +214,15 @@ export const RecipeDialog = ({ open, record, onClose, onSaved }) => {
         setBusy(true);
         setError('');
         try {
-            const body = JSON.stringify(draftOf(form));
+            const body = JSON.stringify({
+                ...draftOf(form),
+                // The photo rides beside the recipe, and only when it was
+                // touched: absent = keep the stored one, `null` = remove it. It
+                // never enters the `Recipe` payload.
+                ...(form.photo === undefined
+                    ? {}
+                    : { imageData: form.photo?.dataUrl ?? null }),
+            });
             const res = isEdit
                 ? await apiStrict(`recipes/${record.id}`, {
                       method: 'PUT',
@@ -193,6 +258,87 @@ export const RecipeDialog = ({ open, record, onClose, onSaved }) => {
                         value={form.title}
                         onChange={(e) => patch({ title: e.target.value })}
                     />
+
+                    {/* The household's own photo: resized here (the browser is
+                        the only place that can), sent in the envelope beside the
+                        recipe, and never carried inside it. */}
+                    <Stack direction="row" spacing={2} alignItems="center">
+                        <Box
+                            sx={{
+                                width: 120,
+                                height: 90,
+                                flexShrink: 0,
+                                borderRadius: 1,
+                                border: '1px dashed',
+                                borderColor: 'divider',
+                                bgcolor: 'action.hover',
+                                overflow: 'hidden',
+                            }}
+                        >
+                            {!!previewUrl && (
+                                <RecipeImage
+                                    url={previewUrl}
+                                    sx={{
+                                        width: '100%',
+                                        height: '100%',
+                                        objectFit: 'cover',
+                                    }}
+                                />
+                            )}
+                        </Box>
+                        <Stack spacing={0.5} sx={{ minWidth: 0 }}>
+                            <Stack
+                                direction="row"
+                                spacing={1}
+                                useFlexGap
+                                flexWrap="wrap"
+                            >
+                                <Button
+                                    size="small"
+                                    variant="outlined"
+                                    component="label"
+                                    startIcon={<AddAPhotoOutlinedIcon />}
+                                    disabled={busy || resizing}
+                                >
+                                    {previewUrl
+                                        ? t('recipes.photo.change')
+                                        : t('recipes.photo.add')}
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        hidden
+                                        onChange={pickPhoto}
+                                    />
+                                </Button>
+                                {canRemove && (
+                                    <Button
+                                        size="small"
+                                        color="error"
+                                        startIcon={<DeleteOutlineIcon />}
+                                        disabled={busy || resizing}
+                                        onClick={() => patch({ photo: null })}
+                                    >
+                                        {t('recipes.photo.remove')}
+                                    </Button>
+                                )}
+                            </Stack>
+                            <Typography
+                                variant="caption"
+                                color={photoError ? 'error' : 'text.secondary'}
+                            >
+                                {photoError ||
+                                    (resizing
+                                        ? t('recipes.photo.resizing')
+                                        : form.photo?.bytes
+                                          ? t('recipes.photo.size', {
+                                                size: Math.round(
+                                                    form.photo.bytes / 1024
+                                                ),
+                                            })
+                                          : t('recipes.photo.hint'))}
+                            </Typography>
+                        </Stack>
+                    </Stack>
 
                     {/* What the dish yields and how long it takes: the two
                         things a `Recipe` carries beside its lines. */}
@@ -381,7 +527,7 @@ export const RecipeDialog = ({ open, record, onClose, onSaved }) => {
                 </Button>
                 <Button
                     variant="contained"
-                    disabled={busy || !canSave}
+                    disabled={busy || resizing || !canSave}
                     onClick={save}
                 >
                     {t('common.save')}

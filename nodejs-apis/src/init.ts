@@ -7,16 +7,9 @@ import { bootstrapAccountFromEnv } from './auth/store';
 import { ensureServiceToken } from './auth/serviceToken';
 import { warmUp } from './ai/llm';
 import { resumePending } from './skills/shopping/restructure';
-import { setUiNotifier } from './echo/cook';
-import { notifyUiReload } from './echo/ui/notify';
 
 export async function initAll() {
     await init();
-
-    // Echo-Cook: importing `echo/cook` registered the `cook.*` UI actions; the
-    // notifier is what makes a publish visible without waiting for the device's
-    // 30 s revision poll (the firmware answers it with a fetch wake-up).
-    setUiNotifier(notifyUiReload);
 
     // API tokens are looked up by hash on every authenticated request.
     try {

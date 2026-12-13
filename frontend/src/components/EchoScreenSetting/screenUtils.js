@@ -2,7 +2,7 @@
  * Helpers shared by the echo screen simulator.
  *
  * The firmware replaces `{{device:Name:path}}` at refresh time (see
- * `nodejs-apis/src/echo/screensUpdates.ts`): the text stored in Mongo keeps the
+ * `nodejs-apis/src/echo/dashboard/screensUpdates.ts`): the text stored in Mongo keeps the
  * placeholder, the device receives the resolved value. The simulator mirrors
  * that pipeline locally so the Preview mode can render a screen without ever
  * touching a device.

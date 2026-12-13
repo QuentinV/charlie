@@ -1,15 +1,12 @@
 /**
- * Pins the id -> live-socket resolution the `uiReload` wake depends on.
+ * Pins the id -> live-socket resolution the device action route depends on.
  *
  * A device is addressed three ways at once: the **dashed** url id
  * (`aa-bb-cc-dd-ee-ff`, what the firmware builds and the routes receive), the
- * **colon** MAC (`aa:bb:cc:dd:ee:ff`, what `registerVersions` reports and what
- * `publishUiBundle` keys a bundle by), and a raw **ip**. `decodeEchoId()` only
- * recognises the dashed form, so a colon MAC fell through to the ip branch,
- * and `connectedEchos` is keyed by ip, so `notifyUiReload()` answered `false`
- * for every device. The panel then only ever saw a new revision on its 30 s
- * poll (`logs: "(no uiReload: device not connected)"`), which is what this file
- * is the regression guard for.
+ * **colon** MAC (`aa:bb:cc:dd:ee:ff`, what `registerVersions` reports), and a
+ * raw **ip**. `decodeEchoId()` only recognises the dashed form, so a colon MAC
+ * fell through to the ip branch and `resolveConnectedIp()` never found the live
+ * socket. This file is the regression guard for that map.
  *
  * Mongo is replaced by a stub: nothing here touches a document.
  */
@@ -22,11 +19,10 @@ jest.mock('uuid', () => ({
 }));
 
 jest.mock('../../core/db', () => ({
-    cs: { echoUi: { findOne: async () => null } },
+    cs: {},
 }));
 
 import { connectedEchos, ipByMac, resolveConnectedIp } from '../listen';
-import { notifyUiReload, UI_RELOAD_COMMAND } from '../ui/notify';
 
 const MAC = 'aa:bb:cc:dd:ee:ff';
 const MAC_ID = 'aa-bb-cc-dd-ee-ff';
@@ -73,31 +69,5 @@ describe('resolveConnectedIp', () => {
         expect(resolveConnectedIp('11-22-33-44-55-66')).toBeUndefined();
         expect(resolveConnectedIp('11:22:33:44:55:66')).toBeUndefined();
         expect(resolveConnectedIp(undefined)).toBeFalsy();
-    });
-});
-
-describe('notifyUiReload', () => {
-    test('wakes the device behind its colon MAC', () => {
-        const socket = connect(MAC, IP);
-
-        expect(notifyUiReload(MAC)).toBe(true);
-
-        expect(socket.send).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({
-            c: UI_RELOAD_COMMAND,
-        });
-    });
-
-    test('wakes it through the dashed url id too', () => {
-        const socket = connect(MAC, IP);
-
-        expect(notifyUiReload(MAC_ID)).toBe(true);
-
-        expect(socket.send).toHaveBeenCalledTimes(1);
-    });
-
-    test('answers false when the device is not on the socket', () => {
-        expect(notifyUiReload(MAC)).toBe(false);
-        expect(notifyUiReload(undefined)).toBe(false);
     });
 });
